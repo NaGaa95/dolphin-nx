@@ -7,10 +7,15 @@
 
 namespace DolphinSwitch::FrameGeneration
 {
-constexpr const char* DLL_PATH = "/switch/dolphin/lsfg/Lossless.dll";
-constexpr const char* DLL_DISPLAY_PATH = "sdmc:/switch/dolphin/lsfg/Lossless.dll";
+// Lossless.dll in the folder homebrew share, looked for before Dolphin's own.
+constexpr const char* SHARED_DLL_PATH = "sdmc:/config/lsfg/Lossless.dll";
+constexpr const char* DLL_PATH = "sdmc:/switch/dolphin/lsfg/Lossless.dll";
 
+// The Lossless.dll in use: the shared one when it is there, else Dolphin's own.
+const char* GetDllPath();
 bool IsDllInstalled();
+// Moves Dolphin's own Lossless.dll to the shared folder, unless that has one already.
+void ShareDll();
 bool AreDekoShadersPrepared();
 bool IsAvailable();
 bool IsEnabled();

@@ -5,7 +5,11 @@
 #include "DolphinSwitch/Deko3DName.h"
 
 #include <atomic>
+#include <cstdio>
 #include <mutex>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <lsfg/common/cache_format.hpp>
 
@@ -35,9 +39,24 @@ bool IsDekoBackend()
 }
 }
 
+const char* GetDllPath()
+{
+  return File::IsFile(SHARED_DLL_PATH) ? SHARED_DLL_PATH : DLL_PATH;
+}
+
 bool IsDllInstalled()
 {
-  return File::IsFile(DLL_DISPLAY_PATH);
+  return File::IsFile(SHARED_DLL_PATH) || File::IsFile(DLL_PATH);
+}
+
+void ShareDll()
+{
+  if (File::Exists(SHARED_DLL_PATH) || !File::IsFile(DLL_PATH))
+    return;
+  ::mkdir("sdmc:/config", 0777);
+  ::mkdir("sdmc:/config/lsfg", 0777);
+  if (std::rename(DLL_PATH, SHARED_DLL_PATH) == 0)
+    ::rmdir("sdmc:/switch/dolphin/lsfg");
 }
 
 bool AreDekoShadersPrepared()

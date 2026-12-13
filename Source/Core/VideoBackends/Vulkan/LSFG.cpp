@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Core/Config/GraphicsSettings.h"
+#include "DolphinSwitch/FrameGeneration.h"
 
 #include "VideoBackends/Vulkan/VulkanContext.h"
 
@@ -144,7 +145,7 @@ bool DisplayDoublesHighRate()
 
 bool IsDllInstalled()
 {
-  std::FILE* file = std::fopen(DLL_PATH, "rb");
+  std::FILE* file = std::fopen(DolphinSwitch::FrameGeneration::GetDllPath(), "rb");
   if (!file)
     return false;
   std::fclose(file);
@@ -371,7 +372,7 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR& present_info)
         .extent = s_state.extent,
         .swapchain_images = s_state.images.data(),
         .swapchain_image_count = static_cast<u32>(s_state.images.size()),
-        .shader_dll_path = DLL_PATH,
+        .shader_dll_path = DolphinSwitch::FrameGeneration::GetDllPath(),
         .flow_scale = flow_scale,
         .performance_mode = Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE),
     };

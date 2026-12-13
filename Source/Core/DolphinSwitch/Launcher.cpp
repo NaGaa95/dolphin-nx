@@ -106,7 +106,6 @@ constexpr char INSTALLED_RELEASE_TAG_KEY[] = "Launcher/InstalledReleaseTagNX2";
 constexpr char INSTALLED_RELEASE_TAG_KEY[] = "Launcher/InstalledReleaseTag";
 #endif
 constexpr std::string_view COVER_DIRECTORY = "sdmc:/switch/dolphin/covers";
-constexpr std::string_view LSFG_DIRECTORY = "sdmc:/switch/dolphin/lsfg";
 constexpr int COVER_CACHE_LIMIT = 64;
 constexpr int BACKGROUND_CACHE_LIMIT = 4;
 constexpr int COVER_REQUEST_BUDGET = 48;
@@ -1348,7 +1347,7 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
      "Uses LSFG's lighter performance-oriented path. Disable it only when testing quality with "
      "enough GPU headroom."},
     {"Lossless.dll", "Required component",
-     "Uses Lossless.dll from the lsfg folder for Vulkan and " DEKO3D_DISPLAY_NAME
+     "Uses Lossless.dll from sdmc:/config/lsfg/ for Vulkan and " DEKO3D_DISPLAY_NAME
      " frame generation."},
     {"120 Hz Docked Mode", "Frame generation",
      "Docked, switches the TV to 120 Hz (1440p or 1080p, the TV's 120 Hz mode) while frame "
@@ -2621,10 +2620,12 @@ bool Launcher::Initialize(bool applet_installer)
     if (!EnsureDirectory(path))
       return false;
   }
-  if (!applet_installer && (!EnsureDirectory(COVER_DIRECTORY) || !EnsureDirectory(LSFG_DIRECTORY)))
+  if (!applet_installer && !EnsureDirectory(COVER_DIRECTORY))
   {
     return false;
   }
+  if (!applet_installer)
+    DolphinSwitch::FrameGeneration::ShareDll();
 
   (void)m_store.Load(std::string(CONFIG_PATH));
   LoadDefaults();

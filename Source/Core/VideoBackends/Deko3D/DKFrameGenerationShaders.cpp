@@ -23,6 +23,7 @@
 #include "Common/HorizonClocks.h"
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
+#include "DolphinSwitch/FrameGeneration.h"
 
 namespace Deko3D::FrameGeneration
 {
@@ -129,7 +130,7 @@ std::string GetDirectory()
 
 std::string GetDllPath()
 {
-  return GetDirectory() + "Lossless.dll";
+  return DolphinSwitch::FrameGeneration::GetDllPath();
 }
 
 std::string GetCacheDirectory(bool performance)
