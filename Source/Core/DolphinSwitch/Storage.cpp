@@ -639,8 +639,8 @@ int ReopenFileUnlocked(SmbFile* file)
     return EIO;
   }
   std::uint64_t actual = 0;
-  const int result = smb2_lseek(file->mount->context, file->handle,
-                                static_cast<std::int64_t>(file->position), SEEK_SET, &actual);
+  const std::int64_t result = smb2_lseek(file->mount->context, file->handle,
+                                         static_cast<std::int64_t>(file->position), SEEK_SET, &actual);
   if (result >= 0 && actual == file->position)
     return 0;
   smb2_close(file->mount->context, file->handle);
@@ -705,14 +705,13 @@ int SynchronizeFilePosition(SmbFile* file)
   if (file->position > static_cast<std::uint64_t>(LLONG_MAX))
     return -EOVERFLOW;
   std::uint64_t position = 0;
-  const int result = smb2_lseek(file->mount->context, file->handle,
-                                static_cast<std::int64_t>(file->position), SEEK_SET, &position);
-  if (result >= 0)
-  {
-    file->read_ahead_offset = 0;
-    file->read_ahead_size = 0;
-  }
-  return result;
+  const std::int64_t result = smb2_lseek(file->mount->context, file->handle,
+                                         static_cast<std::int64_t>(file->position), SEEK_SET, &position);
+  if (result < 0)
+    return static_cast<int>(result);
+  file->read_ahead_offset = 0;
+  file->read_ahead_size = 0;
+  return 0;
 }
 
 int SmbOpen(_reent* reent, void* state, const char* source, int flags, int)
@@ -742,7 +741,7 @@ int SmbOpen(_reent* reent, void* state, const char* source, int flags, int)
   if ((flags & O_APPEND) != 0)
   {
     std::uint64_t position = 0;
-    const int result = smb2_lseek(mount->context, file->handle, 0, SEEK_END, &position);
+    const std::int64_t result = smb2_lseek(mount->context, file->handle, 0, SEEK_END, &position);
     if (result < 0)
     {
       smb2_close(mount->context, file->handle);
@@ -907,7 +906,7 @@ ssize_t SmbWrite(_reent* reent, void* state, const char* input, std::size_t leng
     // libsmb2 has no O_APPEND: seek to the end on every write, so a reconnect or another writer
     // cannot turn an append into an overwrite.
     std::uint64_t end_position = 0;
-    const int seek_result =
+    const std::int64_t seek_result =
         smb2_lseek(file->mount->context, file->handle, 0, SEEK_END, &end_position);
     if (seek_result < 0)
       return Fail(reent, -seek_result);
@@ -1018,8 +1017,8 @@ off_t SmbSeek(_reent* reent, void* state, off_t position, int origin)
         return static_cast<off_t>(target);
       }
     }
-    const int result = smb2_lseek(file->mount->context, file->handle,
-                                  static_cast<std::int64_t>(target), SEEK_SET, &result_position);
+    const std::int64_t result = smb2_lseek(file->mount->context, file->handle,
+                                           static_cast<std::int64_t>(target), SEEK_SET, &result_position);
     if (result < 0)
     {
       Fail(reent, -result);
@@ -1028,7 +1027,7 @@ off_t SmbSeek(_reent* reent, void* state, off_t position, int origin)
   }
   else
   {
-    const int result =
+    const std::int64_t result =
         smb2_lseek(file->mount->context, file->handle, position, origin, &result_position);
     if (result < 0)
     {
