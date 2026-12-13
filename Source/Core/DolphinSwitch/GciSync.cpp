@@ -858,8 +858,8 @@ bool EnsureRemoteRoot(const std::string& remote_path, std::string* error)
   }
 
   std::string reconnect_error;
-  if (Storage::IsSmbMounted(*id) && Storage::ReconnectSmb(*id, &reconnect_error) &&
-      File::IsDirectory(root))
+  if (Storage::GetSmbConnectionState(*id) != Storage::SmbConnectionState::Disconnected &&
+      Storage::ReconnectSmb(*id, &reconnect_error) && File::IsDirectory(root))
   {
     return true;
   }

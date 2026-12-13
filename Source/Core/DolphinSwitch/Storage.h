@@ -60,7 +60,7 @@ using UsbStatusCallback = void (*)(void* user_data);
 
 bool InitializeUsb(std::string* error = nullptr);
 std::uint64_t UsbStatusGeneration();
-// Sets the callback for USB topology changes (it runs on libusbhsfs's thread and must not block).
+// Sets the callback for USB topology and SMB connection changes (another thread; it must not block).
 // Null removes it; once this returns, an old callback is no longer running.
 void SetUsbStatusCallback(UsbStatusCallback callback, void* user_data = nullptr);
 // Returns the generation and volume list from one consistent callback snapshot.
@@ -75,7 +75,9 @@ bool SafelyEjectUsb(const std::string& id, std::string* error = nullptr);
 
 bool MountSmb(const SmbShare& share, std::string* error = nullptr,
               const std::atomic_bool* cancel = nullptr);
+// Returns at once: the connection is closed in the background.
 bool UnmountSmb(const std::string& id);
+// False for a share whose connection dropped, until it is connected again.
 bool IsSmbMounted(const std::string& id);
 SmbConnectionState GetSmbConnectionState(const std::string& id);
 bool ReconnectSmb(const std::string& id, std::string* error = nullptr,
