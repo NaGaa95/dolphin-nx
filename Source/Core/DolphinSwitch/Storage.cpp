@@ -1642,7 +1642,7 @@ bool ReconnectLostSmb(const std::shared_ptr<SmbMount>& mount)
   return !mount->lost.load(std::memory_order_acquire);
 }
 
-// Closes unmounted shares; connects lost ones again at once, then after 5, 10, 20, 40 and 60 s.
+// Closes unmounted shares; connects lost ones again at once, then after 5, 10, 20 and 40 s, then every 60 s.
 void KeeperLoop()
 {
   struct Retry
@@ -1705,19 +1705,17 @@ void KeeperLoop()
     });
     for (Retry& retry : retries)
     {
-      if (retry.tries > RETRY_DELAYS.size() || std::chrono::steady_clock::now() < retry.next)
+      if (std::chrono::steady_clock::now() < retry.next)
         continue;
       if (s_keeper_stop.load(std::memory_order_acquire))
         return;
       changed = true;
       if (ReconnectLostSmb(retry.mount.lock()))
         continue;
-      if (retry.tries < RETRY_DELAYS.size())
-      {
-        retry.next = std::chrono::steady_clock::now() +
-                     std::chrono::seconds(RETRY_DELAYS[retry.tries]);
-      }
-      ++retry.tries;
+      retry.next = std::chrono::steady_clock::now() +
+                   std::chrono::seconds(RETRY_DELAYS[std::min(retry.tries, RETRY_DELAYS.size() - 1)]);
+      if (retry.tries < RETRY_DELAYS.size() - 1)
+        ++retry.tries;
     }
     mounts.clear();
     if (changed)
