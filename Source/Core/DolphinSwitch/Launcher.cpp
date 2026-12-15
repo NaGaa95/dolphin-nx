@@ -130,6 +130,8 @@ constexpr SDL_GameControllerButton BUTTON_CONFIRM = SDL_CONTROLLER_BUTTON_B;
 constexpr SDL_GameControllerButton BUTTON_CANCEL = SDL_CONTROLLER_BUTTON_A;
 constexpr SDL_GameControllerButton BUTTON_X = SDL_CONTROLLER_BUTTON_Y;
 constexpr SDL_GameControllerButton BUTTON_Y = SDL_CONTROLLER_BUTTON_X;
+// A tap on the button below a page's rows arrives as this made-up controller button.
+constexpr SDL_GameControllerButton BUTTON_TAP = SDL_CONTROLLER_BUTTON_MAX;
 
 #ifdef __SWITCH2__
 // What another console plays with GameShare (Config::MAIN_SWITCH_GAMESHARE_PLAYER)
@@ -970,6 +972,11 @@ enum class LibraryView
 
 // The tabs, and the settings button after them.
 constexpr int LIBRARY_TAB_COUNT = 3;
+// The tab the launcher opens on (Launcher/StartPage), in LibraryView's order.
+constexpr std::array<std::string_view, LIBRARY_TAB_COUNT> START_PAGES = {"Recent", "All games",
+                                                                         "Favorites"};
+constexpr std::array<std::string_view, LIBRARY_TAB_COUNT> START_PAGE_VALUES = {"recent", "all",
+                                                                               "favorites"};
 // The recent games are shown by seven: one large, and the covers of six beside it.
 constexpr int RECENT_PAGE = 7;
 
@@ -1157,6 +1164,8 @@ struct Row
   bool section_heading = false;
   // Shows an On or Off value as text, not as a switch: the row has other values too.
   bool plain_value = false;
+  // A wide button below the list, with the value under it. Only the last row can be one.
+  bool button = false;
   ui::Icon icon = ui::Icon::None;
   // What A does, if it isn't clear from the value.
   std::string_view action;
@@ -1656,6 +1665,8 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
     {"Theme", "Launcher appearance",
      "Changes the launcher's background and visual style. It has no effect on Dolphin's in-game "
      "renderer or performance."},
+    {"Start page", "Library layout",
+     "Chooses the tab the launcher opens on. The game you played last is selected."},
     {"Games per row", "Library layout",
      "Sets how many game covers appear across each library row. More columns make every cover "
      "smaller."},
@@ -2168,6 +2179,7 @@ private:
   std::string ArtworkKey(const Game& game, std::string_view field) const;
   Game* FindGameByKey(std::string_view key);
   int VisibleIndexForKey(std::string_view key) const;
+  int LastPlayedIndex() const;
   void SelectLibraryTab(int tab, int* selection);
   std::string LibraryTabLabel(int tab);
   LibraryHeaderLayout ComputeLibraryHeaderLayout();
@@ -5040,7 +5052,13 @@ void Launcher::LoadFavorites()
     if (!id.empty())
       m_favorites.insert(id);
   }
-  m_library_view = LibraryView::Recent;
+  const auto start = std::ranges::find(
+      START_PAGE_VALUES, std::string_view(m_store.Get("Launcher/StartPage", "recent")));
+  m_library_view = start == START_PAGE_VALUES.end() ?
+                       LibraryView::Recent :
+                       static_cast<LibraryView>(start - START_PAGE_VALUES.begin());
+  m_library_tab_open = {};
+  m_library_tab_open[static_cast<int>(m_library_view)] = 1;
 }
 
 void Launcher::SaveFavorites()
@@ -5869,11 +5887,35 @@ void Launcher::RunRows(std::string_view title, std::string_view context,
     selection = std::clamp(selection, 0, std::max(0, static_cast<int>(shown.size()) - 1));
   };
   const auto display = [&](int index) { return DisplayRow(rows[shown[index]]); };
+  // The last row when it is a button below the list, or -1.
+  const auto button_row = [&] {
+    return !shown.empty() && rows[shown.back()].button ? static_cast<int>(shown.size()) - 1 : -1;
+  };
   ui::List list;
+  SDL_FRect button{};
   const PageScope page(&m_page, [&] {
     const SDL_FRect panel = DrawPageFrame(Tr(title), {}, Tr(context));
-    list.Layout(panel, static_cast<int>(shown.size()), groups, m_rail != nullptr);
+    const int button_index = button_row();
+    if (button_index < 0)
+    {
+      list.Layout(panel, static_cast<int>(shown.size()), groups, m_rail != nullptr);
+      DrawRows(&list, selection, display);
+      return;
+    }
+    constexpr float BUTTON_HEIGHT = 58;
+    constexpr float STATUS_HEIGHT = 34;
+    list.Layout({panel.x, panel.y, panel.w, panel.h - BUTTON_HEIGHT - STATUS_HEIGHT - 20},
+                button_index, groups);
     DrawRows(&list, selection, display);
+    const SDL_FRect& above = list.PanelRect();
+    const float width = std::min(500.0f, panel.w - 40);
+    button = {panel.x + (panel.w - width) / 2, above.y + above.h + 20, width, BUTTON_HEIGHT};
+    const bool selected = selection == button_index && !(m_rail && m_rail->focused);
+    const ui::Row item = display(button_index);
+    ui::Round(button, 14, ui::TILE);
+    ui::Button(button, item.label, selected);
+    ui::Line({panel.x, button.y + BUTTON_HEIGHT + 6, panel.w, STATUS_HEIGHT - 6}, item.value, 17,
+             selected ? ui::INK : ui::SOFT, 0);
   });
   const auto can_reset = [&](int index) {
     return reset && rows[index].enabled &&
@@ -5900,8 +5942,17 @@ void Launcher::RunRows(std::string_view title, std::string_view context,
     SDL_Event event{};
     while (PollEvent(&event))
     {
+      const bool tapped = PressedButton(event) == BUTTON_TAP && button_row() >= 0;
+      if (tapped)
+      {
+        selection = button_row();
+        if (m_rail)
+          m_rail->focused = false;
+        PlayUiSound(UiSound::Confirm);
+      }
       const RowInput input =
-          ReadRows(event, list, static_cast<int>(shown.size()), &selection, display);
+          tapped ? RowInput{RowInput::Kind::Choose} :
+                   ReadRows(event, list, static_cast<int>(shown.size()), &selection, display);
       const int index = shown[selection];
       const Row row = rows[index];
       if (input.kind == RowInput::Kind::Back)
@@ -5957,6 +6008,8 @@ void Launcher::RunRows(std::string_view title, std::string_view context,
       hints.push_back({"Y", "Reset"});
     hints.push_back({"B", "Back"});
     FinishPage(std::move(hints));
+    if (button_row() >= 0)
+      m_footer_hits.emplace_back(button, BUTTON_TAP);
   }
 }
 
@@ -6659,6 +6712,18 @@ int Launcher::VisibleIndexForKey(std::string_view key) const
     if (m_games[m_visible_games[index]].key == key)
       return static_cast<int>(index);
   return 0;
+}
+
+// Where the cursor starts: on the game played last.
+int Launcher::LastPlayedIndex() const
+{
+  int best = 0;
+  for (int index = 1; index < static_cast<int>(m_visible_games.size()); ++index)
+  {
+    if (m_games[m_visible_games[index]].played > m_games[m_visible_games[best]].played)
+      best = index;
+  }
+  return best;
 }
 
 void Launcher::SelectLibraryTab(int tab, int* selection)
@@ -13598,10 +13663,19 @@ void Launcher::AppearanceSettings()
   static constexpr std::array<std::string_view, 2> THEMES = {"Wii", "Classic"};
   static constexpr std::array<std::string_view, 2> THEME_VALUES = {"wii", "classic"};
 #ifdef __SWITCH2__
-  constexpr int option_count = 13;
+  constexpr int option_count = 14;
 #else
-  constexpr int option_count = 12;
+  constexpr int option_count = 13;
 #endif
+  // The SteamGridDB key follows the other options.
+  constexpr int key_row = option_count - 1;
+  const auto start_page = [&] {
+    const auto iterator = std::ranges::find(
+        START_PAGE_VALUES, std::string_view(m_store.Get("Launcher/StartPage", "recent")));
+    return iterator == START_PAGE_VALUES.end() ?
+               0 :
+               static_cast<int>(iterator - START_PAGE_VALUES.begin());
+  };
 
   const auto option_rows = [&] {
     int theme_index = 0;
@@ -13613,6 +13687,7 @@ void Launcher::AppearanceSettings()
     return std::vector<Row>{
         Row{"Theme", std::string(THEMES[theme_index])},
         Row{"Language", m_localization.GetDisplayName(), true, false, true, true, false},
+        Row{"Start page", std::string(START_PAGES[start_page()])},
         Row{"Games per row", std::to_string(m_grid_columns)},
         Row{"Rows per page", std::to_string(m_grid_rows)},
         Row{"Show game titles", m_show_titles ? "On" : "Off"},
@@ -13623,11 +13698,11 @@ void Launcher::AppearanceSettings()
         Row{"Sound effects", m_store.GetBool("Launcher/Sounds", true) ? "On" : "Off"},
         Row{"Check updates at boot",
             m_store.GetBool("Launcher/CheckUpdatesAtBoot", true) ? "On" : "Off"},
-        Row{"SteamGridDB API key", steamgriddb_key_set ? "Configured" : "Not set", true, false,
-            false},
 #ifdef __SWITCH2__
         Row{"Joy-Con mouse", m_store.GetBool("Launcher/JoyConMouse", true) ? "On" : "Off"},
 #endif
+        Row{"SteamGridDB API key", steamgriddb_key_set ? "Configured" : "Not set", true, false,
+            false},
     };
   };
 
@@ -13663,6 +13738,11 @@ void Launcher::AppearanceSettings()
     }
     else if (index == 2)
     {
+      const int current = SelectChoice("Start page", START_PAGES, start_page(), delta);
+      m_store.Set("Launcher/StartPage", std::string(START_PAGE_VALUES[current]));
+    }
+    else if (index == 3)
+    {
       int value = std::clamp(m_grid_columns, 3, 8);
       if (delta == 0)
       {
@@ -13676,7 +13756,7 @@ void Launcher::AppearanceSettings()
       }
       m_store.SetInt("Launcher/GridColumns", value);
     }
-    else if (index == 3)
+    else if (index == 4)
     {
       int value = std::clamp(m_grid_rows, 1, 3);
       if (delta == 0)
@@ -13685,39 +13765,50 @@ void Launcher::AppearanceSettings()
         value = std::clamp(value + (delta < 0 ? -1 : 1), 1, 3);
       m_store.SetInt("Launcher/GridRows", value);
     }
-    else if (index == 4)
+    else if (index == 5)
     {
       m_store.SetBool("Launcher/ShowTitles", !m_show_titles);
     }
-    else if (index == 5)
+    else if (index == 6)
     {
       m_store.SetBool("Launcher/ShowRegionFlags", !m_show_region_flags);
     }
-    else if (index == 6)
+    else if (index == 7)
     {
       m_store.SetBool("Launcher/ShowCustomSettingsBadges", !m_show_custom_settings_badges);
     }
-    else if (index == 7)
+    else if (index == 8)
     {
       m_store.SetBool("Library/ShowWiiMenu", !m_store.GetBool("Library/ShowWiiMenu", true));
       m_library_refresh_requested = true;
     }
-    else if (index == 8)
+    else if (index == 9)
     {
       m_store.SetBool("Launcher/Animations", !m_animations);
     }
-    else if (index == 9)
+    else if (index == 10)
     {
       const bool enabled = !m_store.GetBool("Launcher/Sounds", true);
       m_store.SetBool("Launcher/Sounds", enabled);
       SetUiAudioEnabled(enabled);
     }
-    else if (index == 10)
+    else if (index == 11)
     {
       m_store.SetBool("Launcher/CheckUpdatesAtBoot",
                       !m_store.GetBool("Launcher/CheckUpdatesAtBoot", true));
     }
-    else if (index == 11)
+#ifdef __SWITCH2__
+    else if (index == 12)
+    {
+      const bool enabled = !m_store.GetBool("Launcher/JoyConMouse", true);
+      m_store.SetBool("Launcher/JoyConMouse", enabled);
+      if (enabled)
+        StartJoyConMouse();
+      else
+        StopJoyConMouse();
+    }
+#endif
+    else if (index == key_row)
     {
       std::string api_key = m_store.Get("Network/SteamGridDBKey");
       if (PromptText("SteamGridDB API key", api_key, &api_key, true, true,
@@ -13732,17 +13823,6 @@ void Launcher::AppearanceSettings()
       }
       return;
     }
-#ifdef __SWITCH2__
-    else if (index == 12)
-    {
-      const bool enabled = !m_store.GetBool("Launcher/JoyConMouse", true);
-      m_store.SetBool("Launcher/JoyConMouse", enabled);
-      if (enabled)
-        StartJoyConMouse();
-      else
-        StopJoyConMouse();
-    }
-#endif
     MarkStoreDirty();
     ApplyAppearance();
   };
@@ -13764,36 +13844,36 @@ void Launcher::AppearanceSettings()
       }
       break;
     case 2:
-      m_store.SetInt("Launcher/GridColumns", 5);
+      m_store.Set("Launcher/StartPage", "recent");
       break;
     case 3:
-      m_store.SetInt("Launcher/GridRows", 2);
+      m_store.SetInt("Launcher/GridColumns", 5);
       break;
     case 4:
-      m_store.SetBool("Launcher/ShowTitles", true);
+      m_store.SetInt("Launcher/GridRows", 2);
       break;
     case 5:
-      m_store.SetBool("Launcher/ShowRegionFlags", true);
+      m_store.SetBool("Launcher/ShowTitles", true);
       break;
     case 6:
-      m_store.SetBool("Launcher/ShowCustomSettingsBadges", true);
+      m_store.SetBool("Launcher/ShowRegionFlags", true);
       break;
     case 7:
+      m_store.SetBool("Launcher/ShowCustomSettingsBadges", true);
+      break;
+    case 8:
       m_store.SetBool("Library/ShowWiiMenu", true);
       m_library_refresh_requested = true;
       break;
-    case 8:
+    case 9:
       m_store.SetBool("Launcher/Animations", true);
       break;
-    case 9:
+    case 10:
       m_store.SetBool("Launcher/Sounds", true);
       SetUiAudioEnabled(true);
       break;
-    case 10:
-      m_store.SetBool("Launcher/CheckUpdatesAtBoot", true);
-      break;
     case 11:
-      m_store.Set("Network/SteamGridDBKey", "");
+      m_store.SetBool("Launcher/CheckUpdatesAtBoot", true);
       break;
 #ifdef __SWITCH2__
     case 12:
@@ -13801,6 +13881,9 @@ void Launcher::AppearanceSettings()
       StartJoyConMouse();
       break;
 #endif
+    case key_row:
+      m_store.Set("Network/SteamGridDBKey", "");
+      break;
     default:
       return false;
     }
@@ -13813,8 +13896,8 @@ void Launcher::AppearanceSettings()
       "Launcher", {},
       [&] {
         std::vector<Row> rows = option_rows();
-        rows.push_back({.section_heading = true});
         rows.push_back({"Check for Updates", UpdateStatusText(), true, false, false, true, false});
+        rows.back().button = true;
         rows.back().action = "Open";
         return rows;
       },
@@ -16612,9 +16695,9 @@ std::optional<LaunchRequest> Launcher::Run()
     m_startup_message.clear();
   }
   bool launch = false;
-  // A fresh launcher stays on page 1 while scan results are sorted in (keeping the selected game
-  // would move the page as earlier games arrive), until the user moves in the library.
-  bool pin_first_library_page = true;
+  // A fresh launcher selects the game played last while scan results are sorted in, until the user
+  // moves in the library.
+  bool follow_last_played = true;
   std::string desired_selection_key;
   const auto select_key = [&](std::string_view key) {
     if (key.empty())
@@ -16638,7 +16721,7 @@ std::optional<LaunchRequest> Launcher::Run()
 
   const auto change_tab = [&](int tab) {
     SelectLibraryTab(tab, &selection);
-    pin_first_library_page = false;
+    follow_last_played = false;
     desired_selection_key.clear();
   };
   const auto open_settings = [&] {
@@ -16662,21 +16745,21 @@ std::optional<LaunchRequest> Launcher::Run()
   const auto page_library = [&](int direction) {
     selection = GridPage(selection, direction);
     m_settings_focused = false;
-    pin_first_library_page = false;
+    follow_last_played = false;
   };
 
   while (BeginFrame() && !launch && !m_pending_launch)
   {
     if (m_library_scan)
     {
-      const Game* before_pump = pin_first_library_page ? nullptr : VisibleGame(selection);
+      const Game* before_pump = follow_last_played ? nullptr : VisibleGame(selection);
       const std::string selected_key =
-          pin_first_library_page ? std::string{} :
-                                   (before_pump ? before_pump->key : desired_selection_key);
+          follow_last_played ? std::string{} :
+                               (before_pump ? before_pump->key : desired_selection_key);
       PumpGameScan();
-      if (pin_first_library_page)
+      if (follow_last_played)
       {
-        selection = 0;
+        selection = LastPlayedIndex();
         desired_selection_key.clear();
       }
       else if (!selected_key.empty() && select_key(selected_key))
@@ -16771,8 +16854,8 @@ std::optional<LaunchRequest> Launcher::Run()
           std::unique(m_pending_scan_sources.begin(), m_pending_scan_sources.end()),
           m_pending_scan_sources.end());
       RebuildVisibleGames();
-      selection = pin_first_library_page || m_visible_games.empty() ?
-                      0 :
+      selection = follow_last_played || m_visible_games.empty() ?
+                      LastPlayedIndex() :
                       std::clamp(selection, 0, static_cast<int>(m_visible_games.size()) - 1);
     }
 
@@ -16812,12 +16895,12 @@ std::optional<LaunchRequest> Launcher::Run()
               selection + step * (m_library_view == LibraryView::Recent ? 1 : GridColumns()), 0,
               count - 1);
         m_settings_focused = false;
-        pin_first_library_page = false;
+        follow_last_played = false;
         continue;
       }
       if (touch == TouchKind::Tap)
       {
-        pin_first_library_page = false;
+        follow_last_played = false;
         const int header = LibraryHeaderHit(touch_x, touch_y);
         if (header >= 0)
         {
@@ -16848,7 +16931,7 @@ std::optional<LaunchRequest> Launcher::Run()
       const SDL_Keycode key = event.type == SDL_KEYDOWN ? event.key.keysym.sym : SDLK_UNKNOWN;
       if (button < 0 && event.type != SDL_KEYDOWN)
         continue;
-      pin_first_library_page = false;
+      follow_last_played = false;
       const bool recent = m_library_view == LibraryView::Recent;
       if (button == SDL_CONTROLLER_BUTTON_DPAD_LEFT || button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT)
       {

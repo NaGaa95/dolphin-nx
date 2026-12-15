@@ -123,6 +123,20 @@ constexpr std::array LAUNCHER_TRANSLATIONS = {
     LauncherTranslation{"Installed", "Installé", "Installiert", "Instalado", "Installato",
                         "Instalado"},
     LauncherTranslation{"Theme", "Thème", "Design", "Tema", "Tema", "Tema"},
+    LauncherTranslation{"Start page", "Page de démarrage", "Startseite", "Página de inicio",
+                        "Pagina iniziale", "Página inicial", "启动页面", "啟動頁面"},
+    LauncherTranslation{
+        "Chooses the tab the launcher opens on. The game you played last is selected.",
+        "Choisit l'onglet affiché à l'ouverture du lanceur. Le dernier jeu lancé est "
+        "sélectionné.",
+        "Wählt den Tab, mit dem der Launcher startet. Das zuletzt gespielte Spiel ist "
+        "ausgewählt.",
+        "Elige la pestaña con la que se abre el lanzador. Queda seleccionado el último juego "
+        "que jugaste.",
+        "Sceglie la scheda con cui si apre il launcher. È selezionato l'ultimo gioco avviato.",
+        "Escolhe o separador com que o launcher abre. Fica selecionado o último jogo que jogou.",
+        "选择启动器打开时显示的标签页。会选中你上次游玩的游戏。",
+        "選擇啟動器開啟時顯示的分頁。會選取你上次遊玩的遊戲。"},
     LauncherTranslation{"Games per row", "Jeux par ligne", "Spiele pro Zeile", "Juegos por fila",
                         "Giochi per riga", "Jogos por linha"},
     LauncherTranslation{"Rows per page", "Lignes par page", "Zeilen pro Seite", "Filas por página",
