@@ -51,12 +51,12 @@ endif()
 
 # Minimum required versions
 # Toolsets
-set(Xcode_min_version 26.0)
+set(Xcode_min_version 16.0)
 set(MSVC_toolset_min_version 143)
 # Compilers
 set(GCC_min_version 12)
 set(Clang_min_version 18)
-set(AppleClang_min_version 21.0.0)
+set(AppleClang_min_version 16.0.0)
 set(MSVC_min_version 19.32)
 # Standard libraries
 set(libstdc++_min_version 12) # This should match GCC_min_version's major version.
@@ -108,8 +108,6 @@ option(ENABLE_QT "Enable Qt (Default)" ON)
 option(ENABLE_LTO "Enables Link Time Optimization" OFF)
 option(ENABLE_GENERIC "Enables generic build that should run on any little-endian host" OFF)
 option(ENABLE_HEADLESS "Enables running Dolphin as a headless variant" OFF)
-option(ENABLE_ALSA "Enables ALSA sound backend" ON)
-option(ENABLE_PULSEAUDIO "Enables PulseAudio sound backend" ON)
 option(ENABLE_CUBEB "Enables Cubeb sound backend" ON)
 option(ENABLE_LLVM "Enables LLVM support, for disassembly" ON)
 option(ENABLE_TESTS "Enables building the unit tests" ON)
@@ -179,7 +177,6 @@ if(DOLPHIN_SWITCH)
       "${DOLPHIN_SWITCH_MESA_SDK_ROOT}/libvulkan_local.a")
   list(PREPEND CMAKE_PREFIX_PATH "${DOLPHIN_SWITCH_MESA_SDK_ROOT}")
 
-  set(ENABLE_ALSA OFF CACHE BOOL "" FORCE)
   set(ENABLE_ANALYTICS OFF CACHE BOOL "" FORCE)
   set(ENABLE_AUTOUPDATE OFF CACHE BOOL "" FORCE)
   set(ENABLE_CLI_TOOL OFF CACHE BOOL "" FORCE)
@@ -187,7 +184,6 @@ if(DOLPHIN_SWITCH)
   set(ENABLE_EGL ON CACHE BOOL "" FORCE)
   set(ENABLE_LLVM OFF CACHE BOOL "" FORCE)
   set(ENABLE_NOGUI OFF CACHE BOOL "" FORCE)
-  set(ENABLE_PULSEAUDIO OFF CACHE BOOL "" FORCE)
   set(ENABLE_QT OFF CACHE BOOL "" FORCE)
   set(ENABLE_SDL OFF CACHE BOOL "" FORCE)
   set(ENABLE_TESTS OFF CACHE BOOL "" FORCE)
@@ -846,7 +842,8 @@ if(USE_DISCORD_PRESENCE)
 endif()
 
 if(USE_MGBA)
-  dolphin_find_optional_system_library(LIBMGBA Externals/mGBA 0.11)
+  # mGBA releases are outdated and API incompatible. We require a recent HEAD version.
+  dolphin_add_bundled_library(LIBMGBA Externals/mGBA)
 endif()
 
 if(NOT DOLPHIN_SWITCH)

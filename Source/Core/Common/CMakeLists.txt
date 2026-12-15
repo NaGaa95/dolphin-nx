@@ -140,8 +140,6 @@ add_library(common
   SDCardUtil.h
   SettingsHandler.cpp
   SettingsHandler.h
-  SFMLHelper.cpp
-  SFMLHelper.h
   SmallVector.h
   SocketContext.cpp
   SocketContext.h
@@ -184,8 +182,6 @@ if(DOLPHIN_SWITCH)
     DynamicLibrary.h
     ENet.cpp
     ENet.h
-    SFMLHelper.cpp
-    SFMLHelper.h
     TraversalClient.cpp
     TraversalClient.h
     QoSSession.cpp
