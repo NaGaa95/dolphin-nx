@@ -40,6 +40,8 @@ add_executable(dolphin-switch
   SystemLanguage.h
   UiAudio.cpp
   UiAudio.h
+  ui_kit.cpp
+  ui_kit.h
   Updater.cpp
   Updater.h
 )
