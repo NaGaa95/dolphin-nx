@@ -150,6 +150,7 @@ enum class GameAction
   Content,
   Shaders,
   Clear,
+  DefaultIso,
   Delete,
 };
 
@@ -1029,6 +1030,20 @@ struct Game
   bool background_queued = false;
 };
 
+// ELF, DOL, WAD and installed titles start with the default ISO in the disc drive.
+bool StartsWithDefaultIso(const Game& game)
+{
+  const std::string path = Lower(game.path);
+  return game.installed_nand || path.ends_with(".elf") || path.ends_with(".dol") ||
+         path.ends_with(".wad");
+}
+
+// A mod preset is neither a disc image nor a game that starts with one in the drive.
+bool HasDefaultIsoAction(const Game& game)
+{
+  return game.installed_nand || !Lower(game.path).ends_with(".json");
+}
+
 void ReleaseGameArtwork(Game& game)
 {
   if (game.cover)
@@ -1485,6 +1500,9 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
      "Enables the console's progressive-scan system flag for software that supports 480p output."},
     {"PAL60", "Console video setting",
      "Enables 60 Hz output for compatible PAL software instead of the normal 50 Hz PAL mode."},
+    {"Default ISO", "Console disc drive",
+     "The disc in the drive when an ELF, DOL or WAD starts. Mods that start from an ELF read the "
+     "original game from it."},
     {"Wii system settings", "Settings group",
      "Opens Wii sound, SD card, sensor-bar, Wii Remote speaker and rumble settings."},
     {"GameCube Slot A / B", "Settings group",
@@ -2213,6 +2231,7 @@ private:
   void GraphicsHacksSettings(bool per_game, Game* game = nullptr);
   void AudioSettings(bool per_game = false, Game* game = nullptr);
   void ConsoleSettings(bool per_game, Game* game = nullptr);
+  void ChooseDefaultIso(Game* game);
   void WiiSystemSettings();
   void SkylanderSettings();
   void GameCubeDeviceSettings();
@@ -9350,6 +9369,39 @@ void Launcher::AudioSettings(bool per_game, Game* game)
     game->has_game_config = RegularFileExists(GameIniPath(*game));
 }
 
+void Launcher::ChooseDefaultIso(Game* game)
+{
+  static constexpr std::array<std::string_view, 10> extensions = {
+      ".iso", ".gcm", ".tgc", ".bin", ".ciso", ".gcz", ".wbfs", ".wia", ".rvz", ".nfs"};
+  const std::string configured =
+      (game ? GetGameSetting(*game, "Core", "DefaultISO") : std::nullopt)
+          .value_or(Config::Get(Config::MAIN_DEFAULT_ISO));
+  std::string path;
+  const int choice =
+      Dropdown("Default ISO", {"None", "Choose a disc image"}, configured.empty() ? 0 : 1);
+  if (choice < 0 || (choice == 0 && configured.empty()))
+    return;
+  if (choice == 1)
+  {
+    const std::string start = !configured.empty()             ? ParentPath(configured) :
+                              game && !game->installed_nand ? ParentPath(game->path) :
+                                                              std::string{};
+    path = FileBrowser(start, false, true, false, extensions, "Default ISO");
+    if (path.empty())
+      return;
+  }
+  if (game)
+  {
+    SetGameSetting(*game, "Core", "DefaultISO", path);
+    game->has_game_config = RegularFileExists(GameIniPath(*game));
+  }
+  else
+  {
+    Config::SetBase(Config::MAIN_DEFAULT_ISO, path);
+    MarkConfigDirty();
+  }
+}
+
 void Launcher::ConsoleSettings(bool per_game, Game* game)
 {
   static constexpr std::array<std::string_view, 6> GC_LANGUAGES = {"English", "German",  "French",
@@ -9395,6 +9447,9 @@ void Launcher::ConsoleSettings(bool per_game, Game* game)
     return per_game ? PerGameBoolLabel(*game, section, key, global) :
                       std::string(global ? "On" : "Off");
   };
+  // A disc image is its own disc: the row is only there for the games that use the default one.
+  const bool show_default_iso = !per_game || StartsWithDefaultIso(*game);
+  const int links = show_default_iso ? 6 : 5;
   RunRows(
       per_game ? "Game console settings" : "GameCube & Wii", game ? game->title : std::string{},
       [&] {
@@ -9410,6 +9465,13 @@ void Launcher::ConsoleSettings(bool per_game, Game* game)
              bool_label("Core", "ProgressiveScan", Config::Get(Config::SYSCONF_PROGRESSIVE_SCAN))},
             {"PAL60", bool_label("Core", "PAL60", Config::Get(Config::SYSCONF_PAL60))},
         };
+        if (show_default_iso)
+        {
+          const std::string iso =
+              get("Core", "DefaultISO").value_or(Config::Get(Config::MAIN_DEFAULT_ISO));
+          rows.push_back({"Default ISO", iso.empty() ? "None" : FileName(iso), true, false, false,
+                          true, iso.empty()});
+        }
         if (!per_game)
         {
           rows.push_back({"Wii system settings", ">", true, false, false});
@@ -9498,19 +9560,24 @@ void Launcher::ConsoleSettings(bool per_game, Game* game)
           else
             Config::SetBase(Config::SYSCONF_PAL60, !globals[item]);
         }
-        else if (!per_game && index == 5)
+        else if (show_default_iso && index == 5)
+        {
+          ChooseDefaultIso(per_game ? game : nullptr);
+          return false;
+        }
+        else if (!per_game && index == links)
         {
           WiiSystemSettings();
         }
-        else if (!per_game && index == 6)
+        else if (!per_game && index == links + 1)
         {
           GameCubeDeviceSettings();
         }
-        else if (index == (per_game ? 5 : 7))
+        else if (index == (per_game ? links : links + 2))
         {
           GBASettings();
         }
-        else if (index == (per_game ? 6 : 8))
+        else if (index == (per_game ? links + 1 : links + 3))
         {
           SkylanderSettings();
         }
@@ -9519,14 +9586,15 @@ void Launcher::ConsoleSettings(bool per_game, Game* game)
         return false;
       },
       [&](int index) {
-        if (index < 0 || index > 4)
+        if (index < 0 || index >= links)
           return false;
         if (per_game)
         {
-          static constexpr std::array<std::string_view, 5> sections = {"Core", "Wii", "Wii", "Core",
-                                                                       "Core"};
-          static constexpr std::array<std::string_view, 5> keys = {
-              "GameCubeLanguage", "Language", "Widescreen", "ProgressiveScan", "PAL60"};
+          static constexpr std::array<std::string_view, 6> sections = {"Core", "Wii",  "Wii",
+                                                                       "Core", "Core", "Core"};
+          static constexpr std::array<std::string_view, 6> keys = {
+              "GameCubeLanguage", "Language", "Widescreen",
+              "ProgressiveScan",  "PAL60",    "DefaultISO"};
           SetGameSetting(*game, sections[index], keys[index], std::nullopt);
           return true;
         }
@@ -9546,10 +9614,13 @@ void Launcher::ConsoleSettings(bool per_game, Game* game)
           ResetConfigSetting(Config::SYSCONF_WIDESCREEN);
         else if (index == 3)
           ResetConfigSetting(Config::SYSCONF_PROGRESSIVE_SCAN);
-        else
+        else if (index == 4)
           ResetConfigSetting(Config::SYSCONF_PAL60);
+        else
+          ResetConfigSetting(Config::MAIN_DEFAULT_ISO);
         return true;
-      });
+      },
+      [&](int index) { return show_default_iso && index == 5; });
   if (game)
     game->has_game_config = RegularFileExists(GameIniPath(*game));
 }
@@ -16239,7 +16310,7 @@ std::vector<ui::Tile> Launcher::GameMenuTiles(const Game& game) const
 {
   const bool favorite = m_favorites.contains(game.key);
   const bool system_menu = game.installed_nand && game.title_id == Titles::SYSTEM_MENU;
-  return {
+  std::vector<ui::Tile> tiles{
       {ui::Icon::Play, ui::INK, Tr("Launch"), {}},
       {ui::Icon::Settings, ui::BLUE, Tr("Game settings"),
        Tr(game.has_game_config ? "This game" : "Global settings")},
@@ -16250,6 +16321,11 @@ std::vector<ui::Tile> Launcher::GameMenuTiles(const Game& game) const
       {ui::Icon::Disc, ui::INK, Tr("Manage installed content"), {}},
       {ui::Icon::Broom, ui::INK, Tr("Clear shader caches"), {}},
       {ui::Icon::Reset, ui::INK, Tr("Clear game settings"), {}},
+      {ui::Icon::Check, ui::INK,
+       Tr(StartsWithDefaultIso(game)                        ? "Default ISO" :
+          game.path == Config::Get(Config::MAIN_DEFAULT_ISO) ? "Remove as default ISO" :
+                                                               "Set as default ISO"),
+       {}},
       {system_menu ? ui::Icon::Exit : ui::Icon::Delete,
        system_menu ? ui::INK : ui::RED,
        Tr(system_menu         ? "Hide from game list" :
@@ -16257,6 +16333,9 @@ std::vector<ui::Tile> Launcher::GameMenuTiles(const Game& game) const
                                 "Delete game"),
        {}},
   };
+  if (!HasDefaultIsoAction(game))
+    tiles.erase(tiles.begin() + static_cast<int>(GameAction::DefaultIso));
+  return tiles;
 }
 
 // The large card, the tiles beside it, and the row below. The last one, Delete, is on the right.
@@ -16381,7 +16460,9 @@ void Launcher::PerGameMenu(Game* game, bool* launch, bool* rescan)
       if (!activate)
         continue;
 
-      const GameAction action = static_cast<GameAction>(selection);
+      GameAction action = static_cast<GameAction>(selection);
+      if (action == GameAction::DefaultIso && !HasDefaultIsoAction(*game))
+        action = GameAction::Delete;
       if (action == GameAction::Launch)
       {
         *launch = true;
@@ -16465,6 +16546,20 @@ void Launcher::PerGameMenu(Game* game, bool* launch, bool* rescan)
                 std::array<std::string, 1>{"This game's settings return to the global settings."},
                 true, "Clear"))
           ClearGameSettings(*game);
+      }
+      else if (action == GameAction::DefaultIso)
+      {
+        if (StartsWithDefaultIso(*game))
+        {
+          ChooseDefaultIso(game);
+        }
+        else
+        {
+          const bool remove = game->path == Config::Get(Config::MAIN_DEFAULT_ISO);
+          Config::SetBase(Config::MAIN_DEFAULT_ISO, remove ? std::string{} : game->path);
+          MarkConfigDirty();
+          Toast(remove ? "Default ISO removed" : "Default ISO set");
+        }
       }
       else
       {

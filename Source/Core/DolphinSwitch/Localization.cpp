@@ -734,6 +734,40 @@ constexpr std::array LAUNCHER_TRANSLATIONS = {
     LauncherTranslation{"SD sync folder", "Dossier de synchronisation SD",
                         "SD-Synchronisierungsordner", "Carpeta de sincronización SD",
                         "Cartella sincronizzazione SD", "Pasta de sincronização SD"},
+    LauncherTranslation{"Default ISO", "ISO par défaut", "Standard-ISO", "ISO predeterminada",
+                        "ISO predefinita", "ISO predefinida", "默认镜像", "預設的 ISO"},
+    LauncherTranslation{"Set as default ISO", "Définir comme ISO par défaut",
+                        "Als Standard-ISO festlegen", "Establecer como ISO predeterminada",
+                        "Imposta come ISO predefinita", "Definir como ISO predefinida",
+                        "设置为默认镜像", "設為預設的 ISO"},
+    LauncherTranslation{"Remove as default ISO", "Ne plus utiliser comme ISO par défaut",
+                        "Nicht mehr als Standard-ISO verwenden", "Quitar como ISO predeterminada",
+                        "Rimuovi come ISO predefinita", "Remover como ISO predefinida",
+                        "取消默认镜像", "取消預設的 ISO"},
+    LauncherTranslation{"Choose a disc image", "Choisir une image disque", "Disc-Image auswählen",
+                        "Elegir una imagen de disco", "Scegli un'immagine disco",
+                        "Escolher uma imagem de disco", "选择光盘镜像", "選擇光碟映像檔"},
+    LauncherTranslation{"Default ISO set", "ISO par défaut définie", "Standard-ISO festgelegt",
+                        "ISO predeterminada establecida", "ISO predefinita impostata",
+                        "ISO predefinida definida", "已设置默认镜像", "已設定預設的 ISO"},
+    LauncherTranslation{"Default ISO removed", "ISO par défaut retirée", "Standard-ISO entfernt",
+                        "ISO predeterminada quitada", "ISO predefinita rimossa",
+                        "ISO predefinida removida", "已取消默认镜像", "已取消預設的 ISO"},
+    LauncherTranslation{
+        "The disc in the drive when an ELF, DOL or WAD starts. Mods that start from an ELF read the "
+        "original game from it.",
+        "Le disque présent dans le lecteur au lancement d'un ELF, d'un DOL ou d'un WAD. Les mods "
+        "lancés depuis un ELF y lisent le jeu d'origine.",
+        "Die Disc, die beim Start einer ELF-, DOL- oder WAD-Datei im Laufwerk liegt. Mods, die aus "
+        "einer ELF-Datei starten, lesen das Originalspiel davon.",
+        "El disco que hay en la unidad al iniciar un ELF, DOL o WAD. Los mods que se inician desde "
+        "un ELF leen de él el juego original.",
+        "Il disco presente nel lettore all'avvio di un ELF, DOL o WAD. Le mod avviate da un ELF vi "
+        "leggono il gioco originale.",
+        "O disco que está na unidade quando um ELF, DOL ou WAD inicia. Os mods que iniciam a partir "
+        "de um ELF leem nele o jogo original.",
+        "启动 ELF、DOL 或 WAD 时光驱中的光盘。从 ELF 启动的模组会从中读取原版游戏。",
+        "啟動 ELF、DOL 或 WAD 時光碟機中的光碟。從 ELF 啟動的模組會從中讀取原版遊戲。"},
     LauncherTranslation{"Sensor bar position", "Position de la barre de capteurs",
                         "Position der Sensorleiste", "Posición de la barra de sensores",
                         "Posizione barra sensore", "Posição da barra de sensores"},

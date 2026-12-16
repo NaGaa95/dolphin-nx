@@ -1120,6 +1120,21 @@ void RunWithLoadingScreen(const std::function<void()>& task)
 #endif
 }
 
+// Connects the drive or share the default ISO is on. Without it, the game starts with an empty disc
+// drive.
+std::string PrepareDefaultIso()
+{
+  const std::string configured = Config::Get(Config::MAIN_DEFAULT_ISO);
+  if (configured.empty())
+    return {};
+  std::string path;
+  if (!DolphinSwitch::PrepareLaunchStorage(configured, &path) || !File::Exists(path))
+    path.clear();
+  if (path != configured)
+    Config::SetCurrent(Config::MAIN_DEFAULT_ISO, path);
+  return path.empty() ? "The default ISO was not found: the disc drive is empty." : std::string{};
+}
+
 SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
                              const std::string& launcher_path)
 {
@@ -1226,6 +1241,7 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
 
   DolphinSwitch::GciSyncSession gci_sync;
   std::string skylander_warning;
+  std::string default_iso_warning;
   Common::ScopeGuard skylander_guard([] { DolphinSwitch::Skylanders::EndSession(); });
   std::string gci_prepare_error;
   bool deko_handoff = false;
@@ -1285,6 +1301,8 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
     if (!gci_sync.Prepare(system, &gci_prepare_error))
       return false;
     skylander_warning = DolphinSwitch::Skylanders::BeginSession();
+    if (!std::holds_alternative<BootParameters::Disc>(pending_boot->parameters))
+      default_iso_warning = PrepareDefaultIso();
     return true;
   };
   if (!BootManager::BootCore(system, std::move(boot), wsi, prepare_session))
@@ -1335,6 +1353,8 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
   Common::ScopeGuard overlay_guard([] { DolphinSwitch::RuntimeOverlay::EndSession(); });
   if (!skylander_warning.empty())
     DolphinSwitch::RuntimeOverlay::SetStatus(skylander_warning);
+  if (!default_iso_warning.empty())
+    DolphinSwitch::RuntimeOverlay::SetStatus(default_iso_warning);
 
 #ifdef __SWITCH2__
   const bool mouse_pointer_enabled =
