@@ -20,6 +20,7 @@
 #include <lsfg/backend/cache_load.hpp>
 #include <lsfg/backend/layout.hpp>
 #include <lsfg/backend/schedule.hpp>
+#include <lsfg/backend/waves.hpp>
 #include <lsfg/common/cache_format.hpp>
 #include <lsfg/common/cache_store.hpp>
 #include <lsfg/common/dksh.hpp>
@@ -192,6 +193,7 @@ private:
 
   const DkImage* GetChainImage(u32 index) const;
 
+  void Emit(DkCmdBuf cmdbuf, const backend::DispatchBinding& binding);
   bool Record(DkCmdBuf cmdbuf, u32 dispatch, u32 phase);
   void Barrier(DkCmdBuf cmdbuf, u32 invalidate);
   void MarkImage(u32 image, u8 hazard);
@@ -204,6 +206,7 @@ private:
   graph::Config m_graph_config;
   lsfg::cache::Loaded m_cache;
   backend::Schedule m_schedule;
+  std::vector<std::vector<backend::waves::Step>> m_waves;
 
   dk::UniqueMemBlock m_code_memory;
   std::vector<DkShader> m_shaders;
@@ -306,10 +309,30 @@ bool DKFrameGenerator::LoadChain()
     return false;
   }
 
+  u32 waits_plain = 0;
+  u32 waits_waves = 0;
+  m_waves.assign(m_schedule.cycle, {});
+  for (u32 phase = 0; phase < m_schedule.cycle; ++phase)
+  {
+    std::vector<backend::waves::Step> plain;
+    if (!backend::waves::build(m_cache.graph, phase, m_waves[phase]) ||
+        !backend::waves::same_result(m_cache.graph, phase, m_waves[phase]) ||
+        !backend::waves::graph_order(m_cache.graph, phase, plain) ||
+        backend::waves::waits(m_waves[phase]) > backend::waves::waits(plain))
+    {
+      m_waves.clear();
+      break;
+    }
+    waits_plain = std::max(waits_plain, backend::waves::waits(plain));
+    waits_waves = std::max(waits_waves, backend::waves::waits(m_waves[phase]));
+  }
+
   INFO_LOG_FMT(VIDEO,
-               "Frame generation: {} modules, {} dispatches, cycle of {} and {} frames of warm-up",
+               "Frame generation: {} modules, {} dispatches, cycle of {}, {} frames of warm-up, "
+               "{} waits/frame ({})",
                m_cache.passes.size(), m_cache.graph.dispatches.size(), m_schedule.cycle,
-               m_schedule.warmup_frames);
+               m_schedule.warmup_frames, m_waves.empty() ? waits_plain : waits_waves,
+               m_waves.empty() ? "graph order" : "waves");
   return true;
 }
 
@@ -620,40 +643,8 @@ void DKFrameGenerator::MarkImage(u32 image, u8 hazard)
   m_hazards[image] |= hazard;
 }
 
-bool DKFrameGenerator::Record(DkCmdBuf cmdbuf, u32 dispatch, u32 phase)
+void DKFrameGenerator::Emit(DkCmdBuf cmdbuf, const backend::DispatchBinding& binding)
 {
-  backend::DispatchBinding binding;
-  if (const lsfg::ErrorCode code =
-          backend::bind(m_cache, m_plan, m_descriptors, dispatch, phase, binding);
-      !lsfg::succeeded(code))
-  {
-    Fail(fmt::format("dispatch {} cannot be bound ({})", dispatch, lsfg::error_name(code)));
-    return false;
-  }
-
-  bool wait = false;
-  u32 invalidate = 0;
-  for (u32 i = 0; i < binding.texture_count; ++i)
-  {
-    if (m_hazards[binding.textures[i].image] & HAZARD_WRITTEN)
-    {
-      wait = true;
-      invalidate |= DkInvalidateFlags_Image;
-    }
-  }
-  for (u32 i = 0; i < binding.storage_count; ++i)
-  {
-    if (m_hazards[binding.storages[i].image] != 0)
-      wait = true;
-  }
-  if (wait)
-    Barrier(cmdbuf, invalidate);
-
-  for (u32 i = 0; i < binding.texture_count; ++i)
-    MarkImage(binding.textures[i].image, HAZARD_READ);
-  for (u32 i = 0; i < binding.storage_count; ++i)
-    MarkImage(binding.storages[i].image, HAZARD_WRITTEN);
-
   const DkShader* shader = &m_shaders[binding.pass];
   dkCmdBufBindShaders(cmdbuf, DkStageFlag_Compute, &shader, 1);
 
@@ -688,6 +679,43 @@ bool DKFrameGenerator::Record(DkCmdBuf cmdbuf, u32 dispatch, u32 phase)
   }
 
   dkCmdBufDispatchCompute(cmdbuf, binding.groups_x, binding.groups_y, 1);
+}
+
+bool DKFrameGenerator::Record(DkCmdBuf cmdbuf, u32 dispatch, u32 phase)
+{
+  backend::DispatchBinding binding;
+  if (const lsfg::ErrorCode code =
+          backend::bind(m_cache, m_plan, m_descriptors, dispatch, phase, binding);
+      !lsfg::succeeded(code))
+  {
+    Fail(fmt::format("dispatch {} cannot be bound ({})", dispatch, lsfg::error_name(code)));
+    return false;
+  }
+
+  bool wait = false;
+  u32 invalidate = 0;
+  for (u32 i = 0; i < binding.texture_count; ++i)
+  {
+    if (m_hazards[binding.textures[i].image] & HAZARD_WRITTEN)
+    {
+      wait = true;
+      invalidate |= DkInvalidateFlags_Image;
+    }
+  }
+  for (u32 i = 0; i < binding.storage_count; ++i)
+  {
+    if (m_hazards[binding.storages[i].image] != 0)
+      wait = true;
+  }
+  if (wait)
+    Barrier(cmdbuf, invalidate);
+
+  for (u32 i = 0; i < binding.texture_count; ++i)
+    MarkImage(binding.textures[i].image, HAZARD_READ);
+  for (u32 i = 0; i < binding.storage_count; ++i)
+    MarkImage(binding.storages[i].image, HAZARD_WRITTEN);
+
+  Emit(cmdbuf, binding);
   return true;
 }
 
@@ -725,13 +753,35 @@ bool DKFrameGenerator::Generate(const AbstractTexture* frame, const MathUtil::Re
       cmdbuf, m_descriptor_memory.getGpuAddr() + m_descriptors.image_descriptors * DESCRIPTOR_SIZE,
       backend::sampler_descriptor_count);
   dkCmdBufBarrier(cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
-  for (const u32 image : m_hazard_images)
-    m_hazards[image] = 0;
-  m_hazard_images.clear();
-
   bool recorded = true;
-  for (u32 dispatch = 0; recorded && dispatch < m_cache.graph.dispatches.size(); ++dispatch)
-    recorded = Record(cmdbuf, dispatch, m_frame);
+  if (m_frame < m_waves.size() && m_waves[m_frame].size() == m_cache.graph.dispatches.size())
+  {
+    for (const backend::waves::Step& step : m_waves[m_frame])
+    {
+      if (step.wait)
+        dkCmdBufBarrier(cmdbuf, DkBarrier_Primitives,
+                        step.invalidate ? static_cast<u32>(DkInvalidateFlags_Image) : 0u);
+      backend::DispatchBinding binding;
+      if (const lsfg::ErrorCode code =
+              backend::bind(m_cache, m_plan, m_descriptors, step.dispatch, m_frame, binding);
+          !lsfg::succeeded(code))
+      {
+        Fail(fmt::format("dispatch {} cannot be bound ({})", step.dispatch, lsfg::error_name(code)));
+        recorded = false;
+        break;
+      }
+      Emit(cmdbuf, binding);
+    }
+  }
+  else
+  {
+    for (const u32 image : m_hazard_images)
+      m_hazards[image] = 0;
+    m_hazard_images.clear();
+
+    for (u32 dispatch = 0; recorded && dispatch < m_cache.graph.dispatches.size(); ++dispatch)
+      recorded = Record(cmdbuf, dispatch, m_frame);
+  }
 
   dkCmdBufBarrier(cmdbuf, DkBarrier_Primitives,
                   DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
