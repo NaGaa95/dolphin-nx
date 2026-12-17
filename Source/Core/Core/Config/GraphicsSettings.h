@@ -110,9 +110,16 @@ extern const Info<bool> GFX_PREFER_VS_FOR_LINE_POINT_EXPANSION;
 extern const Info<bool> GFX_CPU_CULL;
 
 extern const Info<bool> GFX_LSFG_ENABLED;
+extern const Info<std::string> GFX_LSFG_MODE;
+extern const Info<int> GFX_LSFG_MULTIPLIER;
+extern const Info<int> GFX_LSFG_TARGET_FPS;
 extern const Info<float> GFX_LSFG_FLOW_SCALE;
 extern const Info<bool> GFX_LSFG_PERFORMANCE_MODE;
+extern const Info<bool> GFX_LSFG_FP16;
 extern const Info<bool> GFX_LSFG_120HZ_OUTPUT;
+extern const Info<bool> GFX_MAKO_SCALER;
+extern const Info<int> GFX_MAKO_SHARPNESS;
+extern const Info<bool> GFX_MAKO_SMAA;
 
 extern const Info<TriState> GFX_MTL_MANUALLY_UPLOAD_BUFFERS;
 extern const Info<TriState> GFX_MTL_USE_PRESENT_DRAWABLE;

@@ -13,6 +13,7 @@
 #include "Common/MsgHandler.h"
 
 #ifdef __SWITCH__
+#include "DolphinSwitch/FrameGeneration.h"
 #include "VideoBackends/Vulkan/LSFG.h"
 #endif
 
@@ -677,6 +678,13 @@ bool VulkanContext::SelectDeviceExtensions(bool enable_surface)
   {
     LSFG::DisableSession("VK_KHR_timeline_semaphore is unavailable");
   }
+#ifdef __SWITCH2__
+  if (LSFG::IsSessionPrepared() && DolphinSwitch::FrameGeneration::WantsFp16() &&
+      m_device_info.apiVersion < VK_API_VERSION_1_2)
+  {
+    (void)AddExtension(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, false);
+  }
+#endif
 
   // NVK cannot currently service VK_EXT_memory_budget queries.
 #else
@@ -828,6 +836,14 @@ bool VulkanContext::CreateDevice(VkSurfaceKHR surface, bool enable_validation_la
 #ifdef __SWITCH__
   VkPhysicalDeviceTimelineSemaphoreFeatures timeline_support{
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
+#ifdef __SWITCH2__
+  VkPhysicalDeviceShaderFloat16Int8Features fp16_support{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+  const bool want_fp16 = DolphinSwitch::FrameGeneration::WantsFp16();
+  bool fp16_enabled = false;
+  if (want_fp16)
+    timeline_support.pNext = &fp16_support;
+#endif
   VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
   features2.pNext = &timeline_support;
   if (LSFG::IsSessionPrepared())
@@ -847,6 +863,29 @@ bool VulkanContext::CreateDevice(VkSurfaceKHR surface, bool enable_validation_la
     else if (LSFG::IsSessionPrepared())
     {
       timeline_support.timelineSemaphore = VK_TRUE;
+      timeline_support.pNext = nullptr;
+#ifdef __SWITCH2__
+      if (want_fp16 && fp16_support.shaderFloat16 == VK_TRUE)
+      {
+        const bool has_fp16_ext =
+            m_device_info.apiVersion >= VK_API_VERSION_1_2 ||
+            std::ranges::find(m_device_extensions,
+                              std::string(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)) !=
+                m_device_extensions.end();
+        if (has_fp16_ext)
+        {
+          fp16_support.shaderFloat16 = VK_TRUE;
+          fp16_support.shaderInt8 = VK_FALSE;
+          fp16_support.pNext = nullptr;
+          timeline_support.pNext = &fp16_support;
+          fp16_enabled = true;
+          INFO_LOG_FMT(VIDEO, "LSFG [VK]: enabling shaderFloat16 on Switch 2");
+        }
+      }
+      LSFG::SetDeviceFp16Enabled(fp16_enabled);
+#else
+      LSFG::SetDeviceFp16Enabled(false);
+#endif
       device_info.pNext = &timeline_support;
     }
   }

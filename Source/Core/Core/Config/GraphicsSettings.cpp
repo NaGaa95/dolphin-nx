@@ -130,6 +130,9 @@ const Info<bool> GFX_PREFER_VS_FOR_LINE_POINT_EXPANSION{
 const Info<bool> GFX_CPU_CULL{{System::GFX, "Settings", "CPUCull"}, false};
 
 const Info<bool> GFX_LSFG_ENABLED{{System::GFX, "Settings", "LSFGEnabled"}, false};
+const Info<std::string> GFX_LSFG_MODE{{System::GFX, "Settings", "LSFGMode"}, "adaptive"};
+const Info<int> GFX_LSFG_MULTIPLIER{{System::GFX, "Settings", "LSFGMultiplier"}, 2};
+const Info<int> GFX_LSFG_TARGET_FPS{{System::GFX, "Settings", "LSFGTargetFps"}, 0};
 // LSFG's optical-flow resolution: 0.25 (quarter), 0.5 (half) or 1 (full). Half on the Switch 2.
 #ifdef __SWITCH2__
 const Info<float> GFX_LSFG_FLOW_SCALE{{System::GFX, "Settings", "LSFGFlowScale"}, 0.5f};
@@ -138,9 +141,14 @@ const Info<float> GFX_LSFG_FLOW_SCALE{{System::GFX, "Settings", "LSFGFlowScale"}
 #endif
 const Info<bool> GFX_LSFG_PERFORMANCE_MODE{
     {System::GFX, "Settings", "LSFGPerformanceMode"}, true};
+const Info<bool> GFX_LSFG_FP16{{System::GFX, "Settings", "LSFGFp16"}, false};
 // Switch 2, docked: frame generation may switch the TV to 120 Hz (1440p or 1080p) for a 50/60 FPS
 // game.
 const Info<bool> GFX_LSFG_120HZ_OUTPUT{{System::GFX, "Settings", "LSFG120HzOutput"}, false};
+// Open MAKO post-processing (independent of LSFG and Lossless.dll).
+const Info<bool> GFX_MAKO_SCALER{{System::GFX, "Settings", "MakoScaler"}, false};
+const Info<int> GFX_MAKO_SHARPNESS{{System::GFX, "Settings", "MakoScalerSharpness"}, 50};
+const Info<bool> GFX_MAKO_SMAA{{System::GFX, "Settings", "MakoSMAA"}, false};
 
 const Info<TriState> GFX_MTL_MANUALLY_UPLOAD_BUFFERS{
     {System::GFX, "Settings", "ManuallyUploadBuffers"}, TriState::Auto};

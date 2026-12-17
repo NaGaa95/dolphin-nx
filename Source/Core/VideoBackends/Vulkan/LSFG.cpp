@@ -1,5 +1,6 @@
 // Copyright 2026 Dolphin Emulator Project
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Unified onto SwitchLSFGScheduler (MAKO-derived pacing) and multi-frame lsfg_bridge.
 
 #include "VideoBackends/Vulkan/LSFG.h"
 
@@ -9,10 +10,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
+#include <utility>
 #include <vector>
 
+#include "Common/Logging/Log.h"
+#include "Common/SwitchLSFGScheduler.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "DolphinSwitch/FrameGeneration.h"
+#include "DolphinSwitch/RuntimeOverlay.h"
 
 #include "VideoBackends/Vulkan/VulkanContext.h"
 
@@ -26,12 +31,20 @@ namespace Vulkan::LSFG
 {
 namespace
 {
+#ifdef __SWITCH2__
+constexpr const char* PIPELINE_CACHE_PATH = "/switch/dolphin/Cache/lsfg-vk-pipeline-cache-nx2.bin";
+#else
+constexpr const char* PIPELINE_CACHE_PATH = "/switch/dolphin/Cache/lsfg-vk-pipeline-cache.bin";
+#endif
+
 struct SessionState
 {
   std::mutex mutex;
   std::atomic_bool prepared{false};
   std::atomic_bool available{false};
   std::atomic_bool enabled{false};
+  std::atomic_bool high_rate_passthrough{false};
+  std::atomic_bool device_fp16_enabled{false};
 
   bool initialization_attempted = false;
   std::string status = "Disabled in the launcher";
@@ -41,16 +54,14 @@ struct SessionState
   std::vector<VkImage> images;
   LsfgNxRuntime* runtime = nullptr;
 
-  std::uint64_t last_source_present_ns = 0;
-  double source_interval_ns = 0.0;
-  unsigned source_samples = 0;
-  unsigned high_fps_slow_samples = 0;
-  // While generating for a game that slowed down: its frames without the presents' waits.
-  std::uint64_t last_generated_present_ns = 0;
-  std::uint64_t present_time_ns = 0;
-  unsigned high_fps_fast_samples = 0;
-  bool previous_requested = false;
-  std::atomic_int rate_decision{-1};
+  std::uint32_t runtime_capacity = 0;
+  float runtime_flow_scale = 0.0f;
+  bool runtime_performance = true;
+  bool runtime_fp16 = false;
+  bool generated_last = false;
+  bool pending_reset = false;
+
+  SwitchLSFGScheduler scheduler;
 };
 
 SessionState s_state;
@@ -62,6 +73,8 @@ void DestroyRuntimeLocked()
 
   lsfg_nx_destroy(s_state.runtime);
   s_state.runtime = nullptr;
+  s_state.runtime_capacity = 0;
+  s_state.generated_last = false;
 }
 
 void DisableSessionLocked(const char* reason)
@@ -70,7 +83,10 @@ void DisableSessionLocked(const char* reason)
   s_state.enabled.store(false, std::memory_order_release);
   s_state.available.store(false, std::memory_order_release);
   s_state.prepared.store(false, std::memory_order_release);
+  s_state.high_rate_passthrough.store(false, std::memory_order_release);
   s_state.initialization_attempted = false;
+  s_state.pending_reset = false;
+  s_state.scheduler.Reset();
   s_state.status = reason && *reason ? reason : "Frame generation is unavailable";
 }
 
@@ -79,67 +95,83 @@ VkResult PresentNormally(VkQueue queue, const VkPresentInfoKHR& present_info)
   return vkQueuePresentKHR(queue, &present_info);
 }
 
-void ResetRateTrackingLocked()
+double MonotonicSec()
 {
-  s_state.last_source_present_ns = 0;
-  s_state.source_interval_ns = 0.0;
-  s_state.source_samples = 0;
-  s_state.high_fps_slow_samples = 0;
-  s_state.last_generated_present_ns = 0;
-  s_state.present_time_ns = 0;
-  s_state.high_fps_fast_samples = 0;
-  s_state.previous_requested = false;
-  s_state.rate_decision = -1;
+  const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch())
+                      .count();
+  return static_cast<double>(ns) * 1e-9;
 }
 
-std::uint64_t NowNs()
-{
-  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                        std::chrono::steady_clock::now().time_since_epoch())
-                                        .count());
-}
-
-std::uint64_t ObserveSourcePresentLocked()
-{
-  const std::uint64_t now = NowNs();
-  std::uint64_t interval = 0;
-  if (s_state.last_source_present_ns != 0 && now > s_state.last_source_present_ns)
-  {
-    interval = now - s_state.last_source_present_ns;
-    if (interval >= 4'000'000 && interval <= 100'000'000)
-    {
-      if (s_state.source_samples == 0)
-        s_state.source_interval_ns = static_cast<double>(interval);
-      else
-        s_state.source_interval_ns =
-            s_state.source_interval_ns * 0.875 + static_cast<double>(interval) * 0.125;
-      if (s_state.source_samples < 120)
-        ++s_state.source_samples;
-    }
-    else
-    {
-      interval = 0;
-    }
-  }
-  s_state.last_source_present_ns = now;
-  return interval;
-}
-
-bool SourceIsHighRateLocked()
-{
-  return s_state.source_samples >= 8 && s_state.source_interval_ns > 0.0 &&
-         s_state.source_interval_ns < 30'000'000.0;
-}
-
-// A 50/60 FPS game is doubled only on a 120 Hz display (Switch 2: handheld, or a TV on frame
-// generation's 120 Hz output); at 60 Hz it is presented as it is.
-bool DisplayDoublesHighRate()
+std::uint32_t CurrentDisplayRefreshHz()
 {
 #ifdef __SWITCH2__
-  return nx2DisplayRefreshRate() >= 120;
+  return static_cast<std::uint32_t>(std::max(60, nx2DisplayRefreshRate()));
 #else
-  return false;
+  return 60u;
 #endif
+}
+
+bool TryCreateRuntimeLocked(VkQueue queue,
+                            const DolphinSwitch::FrameGeneration::RuntimeSettings& settings,
+                            std::uint32_t capacity)
+{
+#ifdef __SWITCH2__
+  const bool allow_fp16 =
+      settings.fp16 && s_state.device_fp16_enabled.load(std::memory_order_acquire);
+#else
+  const bool allow_fp16 = false;
+#endif
+
+  if (s_state.runtime &&
+      (s_state.runtime_capacity != capacity || s_state.runtime_flow_scale != settings.flow_scale ||
+       s_state.runtime_performance != settings.performance || s_state.runtime_fp16 != allow_fp16))
+  {
+    DestroyRuntimeLocked();
+    s_state.initialization_attempted = false;
+  }
+
+  if (s_state.runtime)
+    return true;
+
+  if (s_state.initialization_attempted || !g_vulkan_context || s_state.images.size() < 3)
+    return false;
+
+  s_state.initialization_attempted = true;
+  const LsfgNxCreateInfo create_info{
+      .instance = g_vulkan_context->GetVulkanInstance(),
+      .physical_device = g_vulkan_context->GetPhysicalDevice(),
+      .device = g_vulkan_context->GetDevice(),
+      .queue = queue,
+      .queue_family_index = g_vulkan_context->GetPresentQueueFamilyIndex(),
+      .get_instance_proc_addr = vkGetInstanceProcAddr,
+      .swapchain = s_state.swapchain,
+      .extent = s_state.extent,
+      .swapchain_images = s_state.images.data(),
+      .swapchain_image_count = static_cast<u32>(s_state.images.size()),
+      .shader_dll_path = DolphinSwitch::FrameGeneration::GetDllPath(),
+      .pipeline_cache_path = PIPELINE_CACHE_PATH,
+      .flow_scale = settings.flow_scale,
+      .performance_mode = settings.performance,
+      .max_generated_frames = capacity,
+      .allow_fp16 = allow_fp16,
+  };
+  s_state.runtime = lsfg_nx_create(&create_info);
+  if (!s_state.runtime)
+  {
+    ERROR_LOG_FMT(VIDEO, "LSFG [VK]: initialization failed at {}x{}", s_state.extent.width,
+                  s_state.extent.height);
+    return false;
+  }
+
+  s_state.runtime_capacity = capacity;
+  s_state.runtime_flow_scale = settings.flow_scale;
+  s_state.runtime_performance = settings.performance;
+  s_state.runtime_fp16 = allow_fp16;
+  INFO_LOG_FMT(VIDEO, "LSFG [VK]: ready at {}x{} (cap {}x, flow {}, {}, {})", s_state.extent.width,
+               s_state.extent.height, capacity + 1u, settings.flow_scale,
+               settings.performance ? "performance" : "quality", allow_fp16 ? "fp16" : "fp32");
+  return true;
 }
 }  // namespace
 
@@ -154,17 +186,23 @@ bool IsDllInstalled()
 
 void BeginSession()
 {
+  DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
   std::lock_guard lock{s_state.mutex};
 
   DestroyRuntimeLocked();
   s_state.prepared.store(false, std::memory_order_release);
   s_state.available.store(false, std::memory_order_release);
   s_state.enabled.store(false, std::memory_order_release);
+  s_state.high_rate_passthrough.store(false, std::memory_order_release);
+  s_state.device_fp16_enabled.store(false, std::memory_order_release);
   s_state.initialization_attempted = false;
+  s_state.pending_reset = false;
   s_state.swapchain = VK_NULL_HANDLE;
   s_state.extent = {};
   s_state.images.clear();
-  ResetRateTrackingLocked();
+  s_state.scheduler.Reset();
+  (void)DolphinSwitch::FrameGeneration::TakeGeneratedCount();
+  DolphinSwitch::FrameGeneration::SetNextPresentIsUnique(true);
 
   const bool requested = Config::Get(Config::GFX_LSFG_ENABLED);
   const bool dll_installed = IsDllInstalled();
@@ -190,15 +228,24 @@ void EndSession()
   s_state.enabled.store(false, std::memory_order_release);
   s_state.available.store(false, std::memory_order_release);
   s_state.prepared.store(false, std::memory_order_release);
+  s_state.high_rate_passthrough.store(false, std::memory_order_release);
+  s_state.device_fp16_enabled.store(false, std::memory_order_release);
   s_state.initialization_attempted = false;
+  s_state.pending_reset = false;
   s_state.swapchain = VK_NULL_HANDLE;
   s_state.extent = {};
   s_state.images.clear();
-  ResetRateTrackingLocked();
+  s_state.scheduler.Reset();
+  (void)DolphinSwitch::FrameGeneration::TakeGeneratedCount();
   s_state.status = "Disabled in the launcher";
 }
 
 bool IsSessionPrepared()
+{
+  return s_state.prepared.load(std::memory_order_acquire);
+}
+
+bool IsPrepared()
 {
   return s_state.prepared.load(std::memory_order_acquire);
 }
@@ -209,6 +256,25 @@ void DisableSession(const char* reason)
   DisableSessionLocked(reason);
 }
 
+void SetDeviceFp16Enabled(bool enabled)
+{
+#ifdef __SWITCH2__
+  s_state.device_fp16_enabled.store(enabled, std::memory_order_release);
+#else
+  (void)enabled;
+  s_state.device_fp16_enabled.store(false, std::memory_order_release);
+#endif
+}
+
+bool IsDeviceFp16Enabled()
+{
+#ifdef __SWITCH2__
+  return s_state.device_fp16_enabled.load(std::memory_order_acquire);
+#else
+  return false;
+#endif
+}
+
 bool RegisterSwapChain(VkSwapchainKHR swapchain, VkExtent2D extent,
                        std::span<const VkImage> images)
 {
@@ -216,8 +282,10 @@ bool RegisterSwapChain(VkSwapchainKHR swapchain, VkExtent2D extent,
   DestroyRuntimeLocked();
   s_state.initialization_attempted = false;
   s_state.available.store(false, std::memory_order_release);
+  s_state.high_rate_passthrough.store(false, std::memory_order_release);
   s_state.swapchain = VK_NULL_HANDLE;
   s_state.images.clear();
+  s_state.scheduler.Reset();
 
   if (!s_state.prepared.load(std::memory_order_acquire))
     return false;
@@ -238,7 +306,7 @@ bool RegisterSwapChain(VkSwapchainKHR swapchain, VkExtent2D extent,
   s_state.swapchain = swapchain;
   s_state.extent = extent;
   s_state.images.assign(images.begin(), images.end());
-  ResetRateTrackingLocked();
+  s_state.pending_reset = true;
   s_state.available.store(true, std::memory_order_release);
   s_state.status = s_state.enabled.load(std::memory_order_acquire) ?
                        "Available; frame generation will resume" :
@@ -251,11 +319,12 @@ void UnregisterSwapChain()
   std::lock_guard lock{s_state.mutex};
   DestroyRuntimeLocked();
   s_state.available.store(false, std::memory_order_release);
+  s_state.high_rate_passthrough.store(false, std::memory_order_release);
   s_state.initialization_attempted = false;
   s_state.swapchain = VK_NULL_HANDLE;
   s_state.extent = {};
   s_state.images.clear();
-  ResetRateTrackingLocked();
+  s_state.scheduler.Reset();
   if (s_state.prepared.load(std::memory_order_acquire))
     s_state.status = "Waiting for the Vulkan swapchain";
 }
@@ -264,32 +333,53 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR& present_info)
 {
   std::lock_guard lock{s_state.mutex};
 
+  const bool new_real_frame = DolphinSwitch::FrameGeneration::ConsumeNextPresentIsUnique();
   const bool enabled = s_state.enabled.load(std::memory_order_acquire);
   const bool compatible = s_state.available.load(std::memory_order_acquire) &&
                           present_info.swapchainCount == 1 && present_info.pSwapchains &&
                           present_info.pSwapchains[0] == s_state.swapchain;
-  std::uint64_t source_interval = 0;
-  if (compatible && (!enabled || s_state.rate_decision != 0))
-    source_interval = ObserveSourcePresentLocked();
+  const bool generated_last = std::exchange(s_state.generated_last, false);
+  const bool reset_session =
+      std::exchange(s_state.pending_reset, false) || DolphinSwitch::FrameGeneration::ConsumeSessionReset();
 
-  if (compatible && enabled != s_state.previous_requested)
+  if (reset_session)
+    s_state.scheduler.Reset();
+
+  if (!compatible)
   {
-    if (enabled)
+    if (!enabled && s_state.runtime)
     {
-      s_state.rate_decision = s_state.source_samples >= 8 ?
-                                  (SourceIsHighRateLocked() ? 1 : 0) :
-                                  -1;
-      s_state.high_fps_slow_samples = 0;
+      DestroyRuntimeLocked();
+      s_state.initialization_attempted = false;
     }
-    else
-    {
-      ResetRateTrackingLocked();
-    }
-    s_state.previous_requested = enabled;
+    s_state.high_rate_passthrough.store(false, std::memory_order_release);
+    return PresentNormally(queue, present_info);
   }
 
-  if (!enabled || !compatible)
+  const auto settings = DolphinSwitch::FrameGeneration::GetRuntimeSettings();
+  const SwitchLSFGSchedulerConfig sched_cfg{
+      .mode = settings.mode,
+      .multiplier = settings.multiplier,
+      .targetFps = settings.target_fps,
+      .displayRefreshHz = CurrentDisplayRefreshHz(),
+  };
+  s_state.scheduler.Configure(sched_cfg);
+
+  const std::uint32_t speed_state = DolphinSwitch::FrameGeneration::GetSpeedControlState();
+  const bool fast_forward = (speed_state & 1u) != 0u;
+  const bool overlay_visible = DolphinSwitch::RuntimeOverlay::IsVisible();
+  const bool active = enabled && !overlay_visible && !fast_forward;
+
+  const double now_sec = MonotonicSec();
+  const SwitchLSFGFramePlan plan =
+      s_state.scheduler.Evaluate(now_sec, active, new_real_frame, speed_state, reset_session);
+
+  if (active && plan.smoothedSourceFps > 0.0f)
+    DolphinSwitch::FrameGeneration::ReportSmoothedSourceFps(plan.smoothedSourceFps);
+
+  if (!active)
   {
+    s_state.high_rate_passthrough.store(false, std::memory_order_release);
     if (!enabled && s_state.runtime)
     {
       DestroyRuntimeLocked();
@@ -297,109 +387,65 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR& present_info)
       if (s_state.available.load(std::memory_order_acquire))
         s_state.status = "Available; currently Off";
     }
+    else if (enabled && overlay_visible)
+    {
+      s_state.status = "Frame generation paused (menu open)";
+    }
     return PresentNormally(queue, present_info);
   }
 
-  if (s_state.rate_decision < 0 && s_state.source_samples >= 8)
-    s_state.rate_decision = SourceIsHighRateLocked() ? 1 : 0;
+  s_state.high_rate_passthrough.store(plan.highRatePassthrough, std::memory_order_release);
 
-  if (s_state.rate_decision == 1 && !DisplayDoublesHighRate())
+  if (plan.highRatePassthrough && !plan.updateHistory)
   {
-    s_state.status = "Frame generation On (native 50/60 FPS protected)";
-    if (source_interval >= 31'500'000)
-      ++s_state.high_fps_slow_samples;
-    else if (source_interval != 0)
-      s_state.high_fps_slow_samples = 0;
-
-    if (s_state.high_fps_slow_samples < 16)
-      return PresentNormally(queue, present_info);
-
-    s_state.rate_decision = 0;
-    s_state.high_fps_slow_samples = 0;
-    s_state.last_generated_present_ns = 0;
-    s_state.high_fps_fast_samples = 0;
-  }
-  else if (s_state.rate_decision == 0 && !DisplayDoublesHighRate())
-  {
-    // Back to the game's own rate once it keeps up again for a second: measured without the time
-    // the doubled presents wait for the display, which a 30 FPS game spends waiting for its next
-    // frame instead.
-    const std::uint64_t now = NowNs();
-    if (s_state.last_generated_present_ns != 0 && now > s_state.last_generated_present_ns)
-    {
-      const std::uint64_t interval = now - s_state.last_generated_present_ns;
-      const std::uint64_t work =
-          interval > s_state.present_time_ns ? interval - s_state.present_time_ns : interval;
-      s_state.high_fps_fast_samples = work < 25'000'000 ? s_state.high_fps_fast_samples + 1 : 0;
-    }
-    s_state.last_generated_present_ns = now;
-    if (s_state.high_fps_fast_samples >= 60)
-    {
-      s_state.rate_decision = 1;
-      s_state.high_fps_fast_samples = 0;
-      s_state.status = "Frame generation On (native 50/60 FPS protected)";
-      return PresentNormally(queue, present_info);
-    }
-  }
-
-  if (s_state.rate_decision < 0)
-  {
-    s_state.status = "Measuring the game's native frame rate";
+    s_state.status = "Native rate passthrough";
     return PresentNormally(queue, present_info);
   }
 
-  if (!s_state.runtime)
+  if (!plan.updateHistory)
   {
-    if (s_state.initialization_attempted || !g_vulkan_context)
-    {
-      s_state.enabled.store(false, std::memory_order_release);
-      return PresentNormally(queue, present_info);
-    }
-    s_state.initialization_attempted = true;
-
-    // (the same steps as the Deko3D renderer's)
-    float flow_scale = Config::Get(Config::GFX_LSFG_FLOW_SCALE);
-    flow_scale = flow_scale > 0.75f ? 1.0f : flow_scale > 0.375f ? 0.5f : 0.25f;
-
-    const LsfgNxCreateInfo create_info{
-        .instance = g_vulkan_context->GetVulkanInstance(),
-        .physical_device = g_vulkan_context->GetPhysicalDevice(),
-        .device = g_vulkan_context->GetDevice(),
-        .queue = queue,
-        .queue_family_index = g_vulkan_context->GetPresentQueueFamilyIndex(),
-        .get_instance_proc_addr = vkGetInstanceProcAddr,
-        .swapchain = s_state.swapchain,
-        .extent = s_state.extent,
-        .swapchain_images = s_state.images.data(),
-        .swapchain_image_count = static_cast<u32>(s_state.images.size()),
-        .shader_dll_path = DolphinSwitch::FrameGeneration::GetDllPath(),
-        .flow_scale = flow_scale,
-        .performance_mode = Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE),
-    };
-    s_state.runtime = lsfg_nx_create(&create_info);
-    if (!s_state.runtime)
-    {
-      s_state.enabled.store(false, std::memory_order_release);
-      s_state.available.store(false, std::memory_order_release);
-      s_state.status = "LSFG initialization failed";
-      // Creation did not consume the render-finished semaphore.
-      return PresentNormally(queue, present_info);
-    }
-    s_state.status = "Frame generation On";
+    return PresentNormally(queue, present_info);
   }
+
+  const std::uint32_t capacity = SwitchLSFGScheduler::RequiredGeneratedCapacity(sched_cfg);
+  const bool fresh_runtime = (s_state.runtime == nullptr);
+  if (!TryCreateRuntimeLocked(queue, settings, capacity))
+  {
+    s_state.enabled.store(false, std::memory_order_release);
+    s_state.available.store(false, std::memory_order_release);
+    s_state.high_rate_passthrough.store(false, std::memory_order_release);
+    s_state.status = "LSFG initialization failed";
+    return PresentNormally(queue, present_info);
+  }
+
+  if (!fresh_runtime && (!generated_last || plan.resetHistory))
+    lsfg_nx_reset_history(s_state.runtime);
+
+  s_state.status = plan.highRatePassthrough ? "Native rate passthrough" : "Frame generation On";
 
   VkResult result = VK_ERROR_INITIALIZATION_FAILED;
-  const std::uint64_t present_start = NowNs();
-  const bool presented = lsfg_nx_present(s_state.runtime, queue, &present_info, &result);
-  s_state.present_time_ns = NowNs() - present_start;
+  std::uint32_t generated_presented = 0;
+  const bool presented = lsfg_nx_present(
+      s_state.runtime, queue, &present_info, plan.count > 0u ? plan.timestamps.data() : nullptr,
+      plan.count, &generated_presented, &result);
   if (!presented)
   {
     s_state.status = "LSFG rejected the active swapchain";
     s_state.enabled.store(false, std::memory_order_release);
     s_state.available.store(false, std::memory_order_release);
+    s_state.high_rate_passthrough.store(false, std::memory_order_release);
     DestroyRuntimeLocked();
-    // The bridge did not consume this presentation.
     return PresentNormally(queue, present_info);
+  }
+
+  if (result == VK_ERROR_INITIALIZATION_FAILED)
+  {
+    s_state.status = "LSFG presentation failed; recreating the swapchain";
+    s_state.enabled.store(false, std::memory_order_release);
+    s_state.available.store(false, std::memory_order_release);
+    s_state.high_rate_passthrough.store(false, std::memory_order_release);
+    DestroyRuntimeLocked();
+    return VK_ERROR_OUT_OF_DATE_KHR;
   }
 
   if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
@@ -407,8 +453,14 @@ VkResult Present(VkQueue queue, const VkPresentInfoKHR& present_info)
     s_state.status = "LSFG presentation failed; recreating the swapchain";
     s_state.enabled.store(false, std::memory_order_release);
     s_state.available.store(false, std::memory_order_release);
+    s_state.high_rate_passthrough.store(false, std::memory_order_release);
     DestroyRuntimeLocked();
+    return result;
   }
+
+  if (new_real_frame && generated_presented > 0u)
+    DolphinSwitch::FrameGeneration::AddGeneratedCount(generated_presented);
+  s_state.generated_last = true;
   return result;
 }
 
@@ -425,8 +477,7 @@ bool IsEnabled()
 bool IsHighFPSPassthrough()
 {
   return s_state.enabled.load(std::memory_order_acquire) &&
-         s_state.rate_decision.load(std::memory_order_acquire) == 1 &&
-         !DisplayDoublesHighRate();
+         s_state.high_rate_passthrough.load(std::memory_order_acquire);
 }
 
 bool RequestEnabled(bool enabled)
@@ -439,8 +490,11 @@ bool RequestEnabled(bool enabled)
   }
 
   s_state.enabled.store(enabled, std::memory_order_release);
-  s_state.status = enabled ? "Measuring the game's native frame rate" :
-                             "Available; currently Off";
+  s_state.high_rate_passthrough.store(false, std::memory_order_release);
+  s_state.pending_reset = true;
+  if (!enabled)
+    (void)DolphinSwitch::FrameGeneration::TakeGeneratedCount();
+  s_state.status = enabled ? "Frame generation On" : "Available; currently Off";
   return true;
 }
 

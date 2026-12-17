@@ -171,7 +171,12 @@ add_library(common
 )
 
 if(DOLPHIN_SWITCH)
-  target_sources(common PRIVATE SwitchSaltyNX.cpp SwitchSaltyNX.h)
+  target_sources(common PRIVATE
+    SwitchLSFGScheduler.cpp
+    SwitchLSFGScheduler.h
+    SwitchSaltyNX.cpp
+    SwitchSaltyNX.h
+  )
   if(DOLPHIN_SWITCH2)
     # Switch 2 platform helpers (nx2_platform.h).
     target_sources(common PRIVATE nx2_platform.c nx2_platform.h nx2_gameshare.c nx2_gameshare.h)

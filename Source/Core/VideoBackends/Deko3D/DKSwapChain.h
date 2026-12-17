@@ -22,7 +22,11 @@ class DKTexture;
 class DKSwapChain
 {
 public:
-  static constexpr u32 NUM_IMAGES = 2;
+#ifdef __SWITCH2__
+  static constexpr u32 NUM_IMAGES = 4;
+#else
+  static constexpr u32 NUM_IMAGES = 3;
+#endif
   static constexpr DkImageFormat FORMAT = DkImageFormat_RGBA8_Unorm;
 
   ~DKSwapChain();

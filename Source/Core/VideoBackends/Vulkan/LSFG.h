@@ -15,6 +15,7 @@ void EndSession();
 
 bool IsSessionPrepared();
 void DisableSession(const char* reason);
+void SetDeviceFp16Enabled(bool enabled);
 
 // Swapchain handles remain owned by Dolphin.
 bool RegisterSwapChain(VkSwapchainKHR swapchain, VkExtent2D extent,

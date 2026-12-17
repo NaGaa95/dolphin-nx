@@ -1213,10 +1213,9 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
      "Signs in to RetroAchievements and controls achievement, hardcore-mode and progress "
      "notifications for supported game hashes."},
     {"Frame Generation", "Settings group",
-     "Configures Vulkan and " DEKO3D_DISPLAY_NAME " LSFG 2x frame generation. It inserts display "
-     "frames but does "
-     "not increase "
-     "the emulated game's speed."},
+     "Configures Vulkan and " DEKO3D_DISPLAY_NAME
+     " LSFG frame generation and independent open MAKO post-processing (Spatial Scaler and SMAA). "
+     "Frame generation inserts display frames without increasing emulated game speed."},
     {"CPU / Emulation", "Settings group",
      "Contains Dolphin's CPU engine, threading, speed, MMU, cache and timing controls."},
     {"Graphics", "Settings group",
@@ -1328,9 +1327,23 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
      "Opens graphics workarounds that trade accuracy for performance. Dolphin's defaults are "
      "recommended for most games."},
 
-    {"LSFG 2x (Vulkan / " DEKO3D_DISPLAY_NAME ")", "Frame generation",
-     "Makes LSFG 2x available for the launch. It creates an intermediate display frame between "
-     "rendered frames, adding smoothness without increasing emulation speed."},
+    {"LSFG (Vulkan / " DEKO3D_DISPLAY_NAME ")", "Frame generation",
+     "Makes LSFG frame generation available for the launch (requires user-supplied Lossless.dll). "
+     "It synthesizes intermediate display frames for smoother 2x-4x or adaptive presentation "
+     "without increasing emulation speed. Open the quick menu with L + R + Plus to toggle it."},
+    {"Lossless.dll", "Required component",
+     "Uses Lossless.dll from sdmc:/config/lsfg/ for Vulkan and " DEKO3D_DISPLAY_NAME
+     " frame generation. MAKO Scaler and MAKO SMAA below work without Lossless.dll."},
+    {"Frame generation mode", "Frame generation scheduler",
+     "Adaptive dynamically paces integer and fractional frames (e.g. PAL 25->60 Hz or variable "
+     "framerates) to hit the target FPS and passes native-rate games through with zero overhead. "
+     "Fixed uses a locked 2x-4x multiplier clamped to display refresh."},
+    {"Multiplier", "Frame generation multiplier",
+     "Sets the fixed frame-generation multiplier (2x, 3x, or 4x). Higher multipliers require more "
+     "GPU time and memory and are clamped to the active display refresh rate."},
+    {"Adaptive target", "Adaptive target frame rate",
+     "Target output frame rate used by Adaptive mode. Auto follows the active display refresh rate "
+     "(60 Hz, or 120 Hz on Switch 2 handheld / 120 Hz Docked Mode)."},
     {"Flow resolution", "Frame generation quality",
      "Sets the optical-flow working resolution. Quarter uses the least GPU time and memory and is "
      "recommended on Switch; Half retains more motion detail and is recommended on Switch 2; Full "
@@ -1338,13 +1351,23 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
     {"Performance mode", "Frame generation performance",
      "Uses LSFG's lighter performance-oriented path. Disable it only when testing quality with "
      "enough GPU headroom."},
-    {"Lossless.dll", "Required component",
-     "Uses Lossless.dll from sdmc:/config/lsfg/ for Vulkan and " DEKO3D_DISPLAY_NAME
-     " frame generation."},
+    {"Half precision (FP16)", "Half-precision compute",
+     "Requests Lossless.dll's FP16 compute shaders on Switch 2 (Vulkan shaderFloat16 and Drako3D). "
+     "Automatically falls back to FP32 if unsupported."},
     {"120 Hz Docked Mode", "Frame generation",
      "Docked, switches the TV to 120 Hz (1440p or 1080p, the TV's 120 Hz mode) while frame "
-     "generation runs for a 50/60 FPS game, so that it is doubled to 120 FPS. Off, the output "
-     "stays at the TV's resolution and frame generation doubles 30 FPS games to 60."},
+     "generation runs for a 50/60 FPS game, so that it can be doubled to 100/120 FPS. Off, the "
+     "output stays at the TV's resolution."},
+    {"MAKO Scaler", "Open spatial upscaler",
+     "Single-pass sharpened cubic spatial upscaler with contrast-aware anti-ringing and bounded "
+     "local sharpening (GPL-3.0-or-later, from MAKO). Works on Vulkan and " DEKO3D_DISPLAY_NAME
+     " independently of LSFG and without Lossless.dll."},
+    {"MAKO Scaler sharpness", "Spatial scaler sharpness",
+     "Controls the bounded local sharpening strength for MAKO Scaler (0% to 100%, default 50%)."},
+    {"MAKO SMAA", "Open SMAA 1x anti-aliasing",
+     "Three-pass Subpixel Morphological Antialiasing (HIGH preset, MIT license via MAKO). Smooths "
+     "jagged edges on Vulkan and " DEKO3D_DISPLAY_NAME
+     " independently of LSFG and without Lossless.dll."},
 
     {"Anti-aliasing", "Image quality / performance",
      "Smooths polygon edges. MSAA increases GPU and memory cost; SSAA is substantially more "
@@ -8036,6 +8059,29 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
       return false;
     return fallback;
   };
+  const auto parse_int = [](const std::optional<std::string>& value, int fallback) {
+    if (!value || value->empty())
+      return fallback;
+    char* end = nullptr;
+    const long parsed = std::strtol(value->c_str(), &end, 10);
+    return (end && end != value->c_str()) ? static_cast<int>(parsed) : fallback;
+  };
+
+  static constexpr std::array<std::string_view, 2> MODE_VALUES = {"adaptive", "fixed"};
+  static constexpr std::array<std::string_view, 2> MODE_LABELS = {"Adaptive", "Fixed"};
+  static constexpr std::array<int, 3> MULT_VALUES = {2, 3, 4};
+  static constexpr std::array<std::string_view, 3> MULT_STRINGS = {"2", "3", "4"};
+  static constexpr std::array<std::string_view, 3> MULT_LABELS = {"2x", "3x", "4x"};
+#ifdef __SWITCH2__
+  static constexpr std::array<int, 5> TARGET_VALUES = {0, 50, 60, 90, 120};
+  static constexpr std::array<std::string_view, 5> TARGET_STRINGS = {"0", "50", "60", "90", "120"};
+  static constexpr std::array<std::string_view, 5> TARGET_LABELS = {"Auto", "50 FPS", "60 FPS",
+                                                                    "90 FPS", "120 FPS"};
+#else
+  static constexpr std::array<int, 3> TARGET_VALUES = {0, 50, 60};
+  static constexpr std::array<std::string_view, 3> TARGET_STRINGS = {"0", "50", "60"};
+  static constexpr std::array<std::string_view, 3> TARGET_LABELS = {"Auto", "50 FPS", "60 FPS"};
+#endif
   // LSFG's optical-flow resolutions; the console's default is the recommended one.
   static constexpr std::array<float, 3> FLOW_SCALES = {0.25f, 0.5f, 1.0f};
   static constexpr std::array<std::string_view, 3> FLOW_VALUES = {"0.25", "0.5", "1"};
@@ -8046,12 +8092,35 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
   static constexpr std::array<std::string_view, 3> FLOW_LABELS = {"Quarter (recommended)", "Half",
                                                                   "Full"};
 #endif
+  static constexpr std::array<std::string_view, 21> SHARP_LABELS = {
+      "0%",  "5%",  "10%", "15%", "20%", "25%", "30%", "35%", "40%", "45%", "50%",
+      "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%"};
+
   const auto flow_index = [](float value) { return value > 0.75f ? 2 : value > 0.375f ? 1 : 0; };
   const auto local = [&](std::string_view key) {
     return per_game && game ? GetGameSetting(*game, "Video_Settings", key) : std::nullopt;
   };
   const auto effective_enabled = [&] {
     return parse_bool(local("LSFGEnabled"), Config::Get(Config::GFX_LSFG_ENABLED));
+  };
+  const auto effective_mode = [&] {
+    const std::string raw = Lower(local("LSFGMode").value_or(Config::Get(Config::GFX_LSFG_MODE)));
+    return raw == "fixed" ? 1 : 0;
+  };
+  const auto effective_mult = [&] {
+    const int val =
+        std::clamp(parse_int(local("LSFGMultiplier"), Config::Get(Config::GFX_LSFG_MULTIPLIER)), 2,
+                   4);
+    return val - 2;
+  };
+  const auto effective_target = [&] {
+    const int val = parse_int(local("LSFGTargetFps"), Config::Get(Config::GFX_LSFG_TARGET_FPS));
+    for (int i = 0; i < static_cast<int>(TARGET_VALUES.size()); ++i)
+    {
+      if (TARGET_VALUES[i] == val)
+        return i;
+    }
+    return 0;
   };
   const auto effective_flow = [&] {
     const std::optional<std::string> value = local("LSFGFlowScale");
@@ -8062,10 +8131,43 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
     return parse_bool(local("LSFGPerformanceMode"), Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE));
   };
 #ifdef __SWITCH2__
+  const auto effective_fp16 = [&] {
+    return parse_bool(local("LSFGFp16"), Config::Get(Config::GFX_LSFG_FP16));
+  };
   const auto effective_120hz = [&] {
     return parse_bool(local("LSFG120HzOutput"), Config::Get(Config::GFX_LSFG_120HZ_OUTPUT));
   };
 #endif
+  const auto effective_mako_scaler = [&] {
+    return parse_bool(local("MakoScaler"), Config::Get(Config::GFX_MAKO_SCALER));
+  };
+  const auto effective_mako_sharpness = [&] {
+    const int val = std::clamp(
+        parse_int(local("MakoScalerSharpness"), Config::Get(Config::GFX_MAKO_SHARPNESS)), 0, 100);
+    return (val + 2) / 5;
+  };
+  const auto effective_mako_smaa = [&] {
+    return parse_bool(local("MakoSMAA"), Config::Get(Config::GFX_MAKO_SMAA));
+  };
+
+  enum class FgRow
+  {
+    Enabled,
+    DllStatus,
+    Mode,
+    Multiplier,
+    TargetFps,
+    Flow,
+    Performance,
+#ifdef __SWITCH2__
+    Fp16,
+    Output120Hz,
+#endif
+    MakoScaler,
+    MakoSharpness,
+    MakoSmaa,
+  };
+  std::vector<FgRow> visible_rows;
 
   RunRows(
       per_game ? "Game frame generation" : "Frame Generation", game ? game->title : std::string{},
@@ -8078,43 +8180,87 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
                                         Config::Get(Config::MAIN_GFX_BACKEND);
         const bool ready = installed || (backend == "Deko3D" && prepared);
         const bool enabled = effective_enabled();
+        const int mode = effective_mode();
+        const int mult = effective_mult();
+        const int target = effective_target();
         const int flow = effective_flow();
         const bool performance = effective_performance();
-        std::vector<Row> rows{
-            {"LSFG 2x (Vulkan / " DEKO3D_DISPLAY_NAME ")",
-             per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGEnabled",
-                                         Config::Get(Config::GFX_LSFG_ENABLED)) :
-                        std::string(enabled ? "On" : "Off"),
-             ready || enabled},
-            {"Flow resolution", std::string(FLOW_LABELS[flow]), ready && enabled},
-            {"Performance mode",
-             per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGPerformanceMode",
-                                         Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE)) :
-                        std::string(performance ? "On" : "Off"),
-             ready && enabled},
+        const bool mako_scaler = effective_mako_scaler();
+        const int mako_sharp = effective_mako_sharpness();
+        const bool mako_smaa = effective_mako_smaa();
+
+        visible_rows.clear();
+        std::vector<Row> rows;
+        const auto push = [&](FgRow id, Row row) {
+          visible_rows.push_back(id);
+          rows.push_back(std::move(row));
         };
+
+        push(FgRow::Enabled,
+             {"LSFG (Vulkan / " DEKO3D_DISPLAY_NAME ")",
+              per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGEnabled",
+                                          Config::Get(Config::GFX_LSFG_ENABLED)) :
+                         std::string(enabled ? "On" : "Off"),
+              ready || enabled});
+        push(FgRow::DllStatus, {"Lossless.dll", installed ? "Installed" : "Missing", false, false,
+                                false, true, true, installed ? ui::GOOD : ui::WARNING});
+        push(FgRow::Mode,
+             {"Frame generation mode", std::string(MODE_LABELS[mode]), ready && enabled});
+        if (mode == 1)
+          push(FgRow::Multiplier, {"Multiplier", std::string(MULT_LABELS[mult]), ready && enabled});
+        else
+          push(FgRow::TargetFps,
+               {"Adaptive target", std::string(TARGET_LABELS[target]), ready && enabled});
+        push(FgRow::Flow, {"Flow resolution", std::string(FLOW_LABELS[flow]), ready && enabled});
+        push(FgRow::Performance,
+             {"Performance mode",
+              per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGPerformanceMode",
+                                          Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE)) :
+                         std::string(performance ? "On" : "Off"),
+              ready && enabled});
 #ifdef __SWITCH2__
-        rows.push_back({"120 Hz Docked Mode",
-                        per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFG120HzOutput",
-                                                    Config::Get(Config::GFX_LSFG_120HZ_OUTPUT)) :
-                                   std::string(effective_120hz() ? "On" : "Off"),
-                        ready && enabled});
+        push(FgRow::Fp16,
+             {"Half precision (FP16)",
+              per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGFp16",
+                                          Config::Get(Config::GFX_LSFG_FP16)) :
+                         std::string(effective_fp16() ? "On" : "Off"),
+              ready && enabled});
+        push(FgRow::Output120Hz,
+             {"120 Hz Docked Mode",
+              per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFG120HzOutput",
+                                          Config::Get(Config::GFX_LSFG_120HZ_OUTPUT)) :
+                         std::string(effective_120hz() ? "On" : "Off"),
+              ready && enabled});
 #endif
-        rows.push_back({"Lossless.dll", installed ? "Installed" : "Missing", false, false, false,
-                        true, true, installed ? ui::GOOD : ui::WARNING});
+        // Independent open MAKO post-processing (works without LSFG / Lossless.dll).
+        push(FgRow::MakoScaler,
+             {"MAKO Scaler",
+              per_game ? PerGameBoolLabel(*game, "Video_Settings", "MakoScaler",
+                                          Config::Get(Config::GFX_MAKO_SCALER)) :
+                         std::string(mako_scaler ? "On" : "Off"),
+              true});
+        push(FgRow::MakoSharpness,
+             {"MAKO Scaler sharpness", std::string(SHARP_LABELS[mako_sharp]), mako_scaler});
+        push(FgRow::MakoSmaa,
+             {"MAKO SMAA",
+              per_game ? PerGameBoolLabel(*game, "Video_Settings", "MakoSMAA",
+                                          Config::Get(Config::GFX_MAKO_SMAA)) :
+                         std::string(mako_smaa ? "On" : "Off"),
+              true});
         return rows;
       },
       [&](int index, int delta) {
-        if (index == 0)
+        if (index < 0 || index >= static_cast<int>(visible_rows.size()))
+          return false;
+        switch (visible_rows[index])
         {
+        case FgRow::Enabled:
           if (per_game)
           {
-            EditPerGameBool(*game, "LSFG 2x", "Video_Settings", "LSFGEnabled",
+            EditPerGameBool(*game, "LSFG", "Video_Settings", "LSFGEnabled",
                             Config::Get(Config::GFX_LSFG_ENABLED), delta);
             if (effective_enabled())
-            {
               SetGameSetting(*game, "Video_Hacks", "SkipDuplicateXFBs", "True");
-            }
           }
           else
           {
@@ -8124,8 +8270,50 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
               Config::SetBase(Config::GFX_HACK_SKIP_DUPLICATE_XFBS, true);
             MarkConfigDirty();
           }
+          break;
+        case FgRow::DllStatus:
+          break;
+        case FgRow::Mode:
+        {
+          const int selected =
+              SelectChoice("Frame generation mode", MODE_LABELS, effective_mode(), delta);
+          if (per_game)
+            SetGameSetting(*game, "Video_Settings", "LSFGMode", std::string(MODE_VALUES[selected]));
+          else
+          {
+            Config::SetBase(Config::GFX_LSFG_MODE, std::string(MODE_VALUES[selected]));
+            MarkConfigDirty();
+          }
+          break;
         }
-        else if (index == 1)
+        case FgRow::Multiplier:
+        {
+          const int selected = SelectChoice("Multiplier", MULT_LABELS, effective_mult(), delta);
+          if (per_game)
+            SetGameSetting(*game, "Video_Settings", "LSFGMultiplier",
+                           std::string(MULT_STRINGS[selected]));
+          else
+          {
+            Config::SetBase(Config::GFX_LSFG_MULTIPLIER, MULT_VALUES[selected]);
+            MarkConfigDirty();
+          }
+          break;
+        }
+        case FgRow::TargetFps:
+        {
+          const int selected =
+              SelectChoice("Adaptive target", TARGET_LABELS, effective_target(), delta);
+          if (per_game)
+            SetGameSetting(*game, "Video_Settings", "LSFGTargetFps",
+                           std::string(TARGET_STRINGS[selected]));
+          else
+          {
+            Config::SetBase(Config::GFX_LSFG_TARGET_FPS, TARGET_VALUES[selected]);
+            MarkConfigDirty();
+          }
+          break;
+        }
+        case FgRow::Flow:
         {
           const int selected =
               SelectChoice("Flow resolution", FLOW_LABELS, effective_flow(), delta);
@@ -8137,9 +8325,9 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
             Config::SetBase(Config::GFX_LSFG_FLOW_SCALE, FLOW_SCALES[selected]);
             MarkConfigDirty();
           }
+          break;
         }
-        else if (index == 2)
-        {
+        case FgRow::Performance:
           if (per_game)
           {
             EditPerGameBool(*game, "LSFG performance mode", "Video_Settings", "LSFGPerformanceMode",
@@ -8151,10 +8339,21 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
                             !Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE));
             MarkConfigDirty();
           }
-        }
+          break;
 #ifdef __SWITCH2__
-        else if (index == 3)
-        {
+        case FgRow::Fp16:
+          if (per_game)
+          {
+            EditPerGameBool(*game, "Half precision (FP16)", "Video_Settings", "LSFGFp16",
+                            Config::Get(Config::GFX_LSFG_FP16), delta);
+          }
+          else
+          {
+            Config::SetBase(Config::GFX_LSFG_FP16, !Config::Get(Config::GFX_LSFG_FP16));
+            MarkConfigDirty();
+          }
+          break;
+        case FgRow::Output120Hz:
           if (per_game)
           {
             EditPerGameBool(*game, "120 Hz Docked Mode", "Video_Settings", "LSFG120HzOutput",
@@ -8166,34 +8365,145 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
                             !Config::Get(Config::GFX_LSFG_120HZ_OUTPUT));
             MarkConfigDirty();
           }
-        }
+          break;
 #endif
+        case FgRow::MakoScaler:
+          if (per_game)
+          {
+            EditPerGameBool(*game, "MAKO Scaler", "Video_Settings", "MakoScaler",
+                            Config::Get(Config::GFX_MAKO_SCALER), delta);
+          }
+          else
+          {
+            Config::SetBase(Config::GFX_MAKO_SCALER, !Config::Get(Config::GFX_MAKO_SCALER));
+            MarkConfigDirty();
+          }
+          break;
+        case FgRow::MakoSharpness:
+        {
+          const int cur = effective_mako_sharpness();
+          const int selected =
+              delta != 0 ? std::clamp(cur + delta, 0, static_cast<int>(SHARP_LABELS.size()) - 1) :
+                           SelectChoice("MAKO Scaler sharpness", SHARP_LABELS, cur, delta);
+          const int pct = selected * 5;
+          if (per_game)
+            SetGameSetting(*game, "Video_Settings", "MakoScalerSharpness", std::to_string(pct));
+          else
+          {
+            Config::SetBase(Config::GFX_MAKO_SHARPNESS, pct);
+            MarkConfigDirty();
+          }
+          break;
+        }
+        case FgRow::MakoSmaa:
+          if (per_game)
+          {
+            EditPerGameBool(*game, "MAKO SMAA", "Video_Settings", "MakoSMAA",
+                            Config::Get(Config::GFX_MAKO_SMAA), delta);
+          }
+          else
+          {
+            Config::SetBase(Config::GFX_MAKO_SMAA, !Config::Get(Config::GFX_MAKO_SMAA));
+            MarkConfigDirty();
+          }
+          break;
+        }
         return false;
       },
       [&](int index) {
-#ifdef __SWITCH2__
-        constexpr int last_setting = 3;
-#else
-        constexpr int last_setting = 2;
-#endif
-        if (index < 0 || index > last_setting)
+        if (index < 0 || index >= static_cast<int>(visible_rows.size()))
+          return false;
+        const FgRow row = visible_rows[index];
+        if (row == FgRow::DllStatus)
           return false;
         if (per_game)
         {
-          static constexpr std::array<std::string_view, 4> keys = {
-              "LSFGEnabled", "LSFGFlowScale", "LSFGPerformanceMode", "LSFG120HzOutput"};
-          SetGameSetting(*game, "Video_Settings", keys[index], std::nullopt);
-          if (index == 0)
+          const char* key = nullptr;
+          switch (row)
+          {
+          case FgRow::Enabled:
+            key = "LSFGEnabled";
+            break;
+          case FgRow::Mode:
+            key = "LSFGMode";
+            break;
+          case FgRow::Multiplier:
+            key = "LSFGMultiplier";
+            break;
+          case FgRow::TargetFps:
+            key = "LSFGTargetFps";
+            break;
+          case FgRow::Flow:
+            key = "LSFGFlowScale";
+            break;
+          case FgRow::Performance:
+            key = "LSFGPerformanceMode";
+            break;
+#ifdef __SWITCH2__
+          case FgRow::Fp16:
+            key = "LSFGFp16";
+            break;
+          case FgRow::Output120Hz:
+            key = "LSFG120HzOutput";
+            break;
+#endif
+          case FgRow::MakoScaler:
+            key = "MakoScaler";
+            break;
+          case FgRow::MakoSharpness:
+            key = "MakoScalerSharpness";
+            break;
+          case FgRow::MakoSmaa:
+            key = "MakoSMAA";
+            break;
+          case FgRow::DllStatus:
+            return false;
+          }
+          SetGameSetting(*game, "Video_Settings", key, std::nullopt);
+          if (row == FgRow::Enabled)
             SetGameSetting(*game, "Video_Hacks", "SkipDuplicateXFBs", std::nullopt);
+          return true;
         }
-        else if (index == 0)
+        switch (row)
+        {
+        case FgRow::Enabled:
           ResetConfigSetting(Config::GFX_LSFG_ENABLED);
-        else if (index == 1)
+          break;
+        case FgRow::Mode:
+          ResetConfigSetting(Config::GFX_LSFG_MODE);
+          break;
+        case FgRow::Multiplier:
+          ResetConfigSetting(Config::GFX_LSFG_MULTIPLIER);
+          break;
+        case FgRow::TargetFps:
+          ResetConfigSetting(Config::GFX_LSFG_TARGET_FPS);
+          break;
+        case FgRow::Flow:
           ResetConfigSetting(Config::GFX_LSFG_FLOW_SCALE);
-        else if (index == 2)
+          break;
+        case FgRow::Performance:
           ResetConfigSetting(Config::GFX_LSFG_PERFORMANCE_MODE);
-        else
+          break;
+#ifdef __SWITCH2__
+        case FgRow::Fp16:
+          ResetConfigSetting(Config::GFX_LSFG_FP16);
+          break;
+        case FgRow::Output120Hz:
           ResetConfigSetting(Config::GFX_LSFG_120HZ_OUTPUT);
+          break;
+#endif
+        case FgRow::MakoScaler:
+          ResetConfigSetting(Config::GFX_MAKO_SCALER);
+          break;
+        case FgRow::MakoSharpness:
+          ResetConfigSetting(Config::GFX_MAKO_SHARPNESS);
+          break;
+        case FgRow::MakoSmaa:
+          ResetConfigSetting(Config::GFX_MAKO_SMAA);
+          break;
+        case FgRow::DllStatus:
+          return false;
+        }
         return true;
       });
   if (game)

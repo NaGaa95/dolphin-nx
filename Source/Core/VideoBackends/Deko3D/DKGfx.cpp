@@ -2,6 +2,7 @@
 // Copyright 2026 PalindromicBreadLoaf (palindromicbreadloaf@tuta.com)
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "DolphinSwitch/FrameGeneration.h"
 #include "VideoBackends/Deko3D/DKGfx.h"
 
 #include <algorithm>
@@ -334,7 +335,8 @@ bool DKGfx::BindBackbuffer(const ClearColor& clear_color)
   if (!m_swap_chain)
     return false;
 
-  m_swap_chain->SetVSync(g_ActiveConfig.bVSyncActive);
+  m_swap_chain->SetVSync(g_ActiveConfig.bVSyncActive ||
+                         DolphinSwitch::FrameGeneration::IsDekoFifoPacingActive());
   // The frame's work so far (the EFB, frame generation) runs while acquiring waits for an image.
   ExecuteCommandBuffer(false);
   m_current_slot = m_swap_chain->Acquire();

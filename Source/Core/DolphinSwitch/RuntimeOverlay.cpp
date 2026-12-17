@@ -32,11 +32,13 @@
 #include "Core/Config/AchievementSettings.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
+#include "Core/Config/MainSettings.h"
 #include "Core/ConfigManager.h"
 #include "Core/GeckoCode.h"
 #include "Core/GeckoCodeConfig.h"
 #include "Core/HW/SI/SI_Device.h"
 #include "Core/State.h"
+#include "DolphinSwitch/Deko3DName.h"
 #include "DolphinSwitch/FrameGeneration.h"
 #include "DolphinSwitch/GBAOverlay.h"
 #include "DolphinSwitch/ScreenLayout.h"
@@ -59,6 +61,7 @@ enum class Page
   Achievements,
   Controllers,
   ControllerModes,
+  FrameGeneration,
   GBA,
   ScreenLayout,
   Skylanders,
@@ -676,6 +679,235 @@ bool HasGBA()
   return std::ranges::any_of(s_gba_ports, [](bool connected) { return connected; });
 }
 
+enum class FrameGenItem
+{
+  Toggle,
+  DllStatus,
+  Mode,
+  Multiplier,
+  TargetFps,
+  Flow,
+  Performance,
+#ifdef __SWITCH2__
+  Fp16,
+  Output120Hz,
+#endif
+  MakoScaler,
+  MakoSharpness,
+  MakoSmaa,
+  Back,
+};
+
+bool IsFrameGenBackendSupported()
+{
+  const std::string backend = Config::Get(Config::MAIN_GFX_BACKEND);
+  return backend == "Vulkan" || backend == "Deko3D";
+}
+
+std::vector<FrameGenItem> BuildFrameGenItems()
+{
+  const auto settings = DolphinSwitch::FrameGeneration::GetRuntimeSettings();
+  std::vector<FrameGenItem> items;
+  items.push_back(FrameGenItem::Toggle);
+  items.push_back(FrameGenItem::DllStatus);
+  items.push_back(FrameGenItem::Mode);
+  if (settings.mode == SwitchLSFGMode::Fixed)
+    items.push_back(FrameGenItem::Multiplier);
+  else
+    items.push_back(FrameGenItem::TargetFps);
+  items.push_back(FrameGenItem::Flow);
+  items.push_back(FrameGenItem::Performance);
+#ifdef __SWITCH2__
+  items.push_back(FrameGenItem::Fp16);
+  items.push_back(FrameGenItem::Output120Hz);
+#endif
+  items.push_back(FrameGenItem::MakoScaler);
+  items.push_back(FrameGenItem::MakoSharpness);
+  items.push_back(FrameGenItem::MakoSmaa);
+  items.push_back(FrameGenItem::Back);
+  return items;
+}
+
+bool IsFrameGenItemAvailable(FrameGenItem item)
+{
+  const bool prepared = IsFrameGenBackendSupported() && DolphinSwitch::FrameGeneration::IsPrepared();
+  const auto mako = DolphinSwitch::FrameGeneration::GetMakoPostConfig();
+  switch (item)
+  {
+  case FrameGenItem::Toggle:
+    return IsFrameGenBackendSupported() && DolphinSwitch::FrameGeneration::IsAvailable();
+  case FrameGenItem::DllStatus:
+    return false;
+  case FrameGenItem::Mode:
+  case FrameGenItem::Multiplier:
+  case FrameGenItem::TargetFps:
+  case FrameGenItem::Flow:
+  case FrameGenItem::Performance:
+#ifdef __SWITCH2__
+  case FrameGenItem::Fp16:
+  case FrameGenItem::Output120Hz:
+#endif
+    return prepared;
+  case FrameGenItem::MakoScaler:
+  case FrameGenItem::MakoSmaa:
+    return IsFrameGenBackendSupported();
+  case FrameGenItem::MakoSharpness:
+    return IsFrameGenBackendSupported() && mako.scaler_enabled;
+  case FrameGenItem::Back:
+    return true;
+  }
+  return false;
+}
+
+std::string FrameGenerationSummary()
+{
+  if (!IsFrameGenBackendSupported())
+    return "Unavailable";
+  if (DolphinSwitch::FrameGeneration::IsEnabled())
+  {
+    if (DolphinSwitch::FrameGeneration::IsPreparing())
+      return "Preparing";
+    if (DolphinSwitch::FrameGeneration::IsHighFPSPassthrough())
+      return "Native";
+    if (DolphinSwitch::FrameGeneration::GetMode() == SwitchLSFGMode::Fixed)
+      return "Fixed " + std::to_string(DolphinSwitch::FrameGeneration::GetMultiplier()) + "x";
+    const std::uint32_t target = DolphinSwitch::FrameGeneration::GetTargetFps();
+    return target > 0u ? ("Adaptive " + std::to_string(target)) : "Adaptive";
+  }
+  const auto mako = DolphinSwitch::FrameGeneration::GetMakoPostConfig();
+  if (mako.scaler_enabled && mako.smaa_enabled)
+    return "Scaler + SMAA";
+  if (mako.scaler_enabled)
+    return "MAKO Scaler";
+  if (mako.smaa_enabled)
+    return "MAKO SMAA";
+  return "Off";
+}
+
+void AdjustFrameGenSetting(int delta)
+{
+  const auto items = BuildFrameGenItems();
+  if (s_selection < 0 || s_selection >= static_cast<int>(items.size()))
+    return;
+  const FrameGenItem item = items[s_selection];
+  if (!IsFrameGenItemAvailable(item))
+    return;
+
+  const int step = delta == 0 ? 1 : delta;
+  switch (item)
+  {
+  case FrameGenItem::Toggle:
+    QueueAction({ActionType::ToggleFrameGeneration});
+    break;
+  case FrameGenItem::DllStatus:
+    break;
+  case FrameGenItem::Mode:
+  {
+    const bool is_fixed = DolphinSwitch::FrameGeneration::GetMode() == SwitchLSFGMode::Fixed;
+    Config::SetCurrent(Config::GFX_LSFG_MODE, std::string(is_fixed ? "adaptive" : "fixed"));
+    DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
+    break;
+  }
+  case FrameGenItem::Multiplier:
+  {
+    const int cur = static_cast<int>(DolphinSwitch::FrameGeneration::GetMultiplier()) - 2;
+    const int next = 2 + (cur + step + 3) % 3;
+    Config::SetCurrent(Config::GFX_LSFG_MULTIPLIER, next);
+    DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
+    break;
+  }
+  case FrameGenItem::TargetFps:
+  {
+#ifdef __SWITCH2__
+    static constexpr std::array<int, 5> targets = {0, 50, 60, 90, 120};
+#else
+    static constexpr std::array<int, 3> targets = {0, 50, 60};
+#endif
+    const int cur_val = static_cast<int>(DolphinSwitch::FrameGeneration::GetTargetFps());
+    int idx = 0;
+    for (int i = 0; i < static_cast<int>(targets.size()); ++i)
+    {
+      if (targets[i] == cur_val)
+      {
+        idx = i;
+        break;
+      }
+    }
+    const int n = static_cast<int>(targets.size());
+    Config::SetCurrent(Config::GFX_LSFG_TARGET_FPS, targets[(idx + step + n) % n]);
+    DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
+    break;
+  }
+  case FrameGenItem::Flow:
+  {
+    static constexpr std::array<float, 3> flows = {0.25f, 0.5f, 1.0f};
+    const float cur_val = DolphinSwitch::FrameGeneration::GetRuntimeSettings().flow_scale;
+    const int idx = cur_val > 0.75f ? 2 : cur_val > 0.375f ? 1 : 0;
+    Config::SetCurrent(Config::GFX_LSFG_FLOW_SCALE, flows[(idx + step + 3) % 3]);
+    DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
+    break;
+  }
+  case FrameGenItem::Performance:
+  {
+    const bool next = !DolphinSwitch::FrameGeneration::GetRuntimeSettings().performance;
+    Config::SetCurrent(Config::GFX_LSFG_PERFORMANCE_MODE, next);
+    DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
+    break;
+  }
+#ifdef __SWITCH2__
+  case FrameGenItem::Fp16:
+  {
+    const bool next = !DolphinSwitch::FrameGeneration::GetRuntimeSettings().fp16;
+    Config::SetBase(Config::GFX_LSFG_FP16, next);
+    Config::SetCurrent(Config::GFX_LSFG_FP16, next);
+    DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
+    if (Config::Get(Config::MAIN_GFX_BACKEND) == "Vulkan")
+    {
+      s_status = "FP16 on Vulkan applies on next launch";
+      s_status_until = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    }
+    break;
+  }
+  case FrameGenItem::Output120Hz:
+  {
+    const bool next = !DolphinSwitch::FrameGeneration::GetRuntimeSettings().high_refresh;
+    Config::SetCurrent(Config::GFX_LSFG_120HZ_OUTPUT, next);
+    DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
+    break;
+  }
+#endif
+  case FrameGenItem::MakoScaler:
+  {
+    const bool next = !DolphinSwitch::FrameGeneration::GetMakoPostConfig().scaler_enabled;
+    Config::SetCurrent(Config::GFX_MAKO_SCALER, next);
+    DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
+    break;
+  }
+  case FrameGenItem::MakoSharpness:
+  {
+    const int cur = static_cast<int>(DolphinSwitch::FrameGeneration::GetMakoPostConfig().scaler_sharpness);
+    const int next = std::clamp(cur + step * 5, 0, 100);
+    Config::SetCurrent(Config::GFX_MAKO_SHARPNESS, next);
+    DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
+    break;
+  }
+  case FrameGenItem::MakoSmaa:
+  {
+    const bool next = !DolphinSwitch::FrameGeneration::GetMakoPostConfig().smaa_enabled;
+    Config::SetCurrent(Config::GFX_MAKO_SMAA, next);
+    DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
+    break;
+  }
+  case FrameGenItem::Back:
+    SetPage(Page::Main);
+    break;
+  }
+
+  const auto updated = BuildFrameGenItems();
+  if (!updated.empty())
+    s_selection = std::clamp(s_selection, 0, static_cast<int>(updated.size()) - 1);
+}
+
 int ItemCount()
 {
   switch (s_page)
@@ -697,6 +929,8 @@ int ItemCount()
     return CONTROLLER_ITEM_COUNT;
   case Page::ControllerModes:
     return CONTROLLER_MODE_ITEM_COUNT;
+  case Page::FrameGeneration:
+    return static_cast<int>(BuildFrameGenItems().size());
   case Page::Skylanders:
     return static_cast<int>(Skylanders::SLOT_COUNT) + 2;
   case Page::SkylanderFigures:
@@ -716,6 +950,12 @@ bool ItemAvailable(int index)
     return s_gba_ports[index - 2];
   if (s_page == Page::Controllers && index == CONTROLLER_CALIBRATE_ITEM)
     return s_is_wii;
+  if (s_page == Page::FrameGeneration)
+  {
+    const auto items = BuildFrameGenItems();
+    return index >= 0 && index < static_cast<int>(items.size()) &&
+           IsFrameGenItemAvailable(items[index]);
+  }
   if (s_page != Page::Main)
     return true;
   switch (index)
@@ -726,7 +966,7 @@ bool ItemAvailable(int index)
   case MAIN_SKYLANDERS:
     return s_is_wii;
   case MAIN_FRAME_GENERATION:
-    return DolphinSwitch::FrameGeneration::IsAvailable();
+    return IsFrameGenBackendSupported();
   case MAIN_CPU_BOOST:
 #ifdef __SWITCH2__
     return true;
@@ -831,7 +1071,13 @@ void ActivateSelection()
       ScreenLayout::BeginEdit(s_gba_ports);
       break;
     case MAIN_FRAME_GENERATION:
-      QueueAction({ActionType::ToggleFrameGeneration});
+      if (IsFrameGenBackendSupported())
+      {
+        SetPage(Page::FrameGeneration);
+        const int count = ItemCount();
+        while (s_selection < count - 1 && !ItemAvailable(s_selection))
+          ++s_selection;
+      }
       break;
     case MAIN_FPS:
       QueueAction({ActionType::ToggleFPS});
@@ -986,6 +1232,9 @@ void ActivateSelection()
     CloseMenu();
     break;
   case Page::ScreenLayout:
+    break;
+  case Page::FrameGeneration:
+    AdjustFrameGenSetting(1);
     break;
   case Page::GBA:
     if (s_selection < 2)
@@ -1178,14 +1427,9 @@ void RenderMainPage()
   if (s_is_wii)
     MenuRow(MAIN_CONTROLLERS, "Controller modes", RowKind::Submenu);
   MenuRow(MAIN_SCREEN_LAYOUT, "Screen layout", RowKind::Submenu);
-  if (DolphinSwitch::FrameGeneration::IsAvailable())
+  if (IsFrameGenBackendSupported())
   {
-    const bool enabled = DolphinSwitch::FrameGeneration::IsEnabled();
-    MenuRow(MAIN_FRAME_GENERATION, "Frame Generation", RowKind::Toggle,
-            enabled && DolphinSwitch::FrameGeneration::IsHighFPSPassthrough() ?
-                "Native FPS protected" :
-                "",
-            enabled);
+    MenuRow(MAIN_FRAME_GENERATION, "Frame Generation", RowKind::Submenu, FrameGenerationSummary());
   }
   else
   {
@@ -1263,6 +1507,101 @@ void RenderGBAPage()
             s_gba_ports[port]);
   }
   MenuRow(6, "Back");
+}
+
+float ListHeight(float minimum, float below);
+
+void RenderFrameGenerationPage()
+{
+  const auto items = BuildFrameGenItems();
+  const auto settings = DolphinSwitch::FrameGeneration::GetRuntimeSettings();
+  const auto mako = DolphinSwitch::FrameGeneration::GetMakoPostConfig();
+  const bool installed = DolphinSwitch::FrameGeneration::IsDllInstalled();
+  const bool available = DolphinSwitch::FrameGeneration::IsAvailable();
+  const bool prepared = DolphinSwitch::FrameGeneration::IsPrepared();
+  const bool enabled = DolphinSwitch::FrameGeneration::IsEnabled();
+  const bool preparing = DolphinSwitch::FrameGeneration::IsPreparing();
+  const bool passthrough = DolphinSwitch::FrameGeneration::IsHighFPSPassthrough();
+
+  ImGui::BeginChild("framegen list", {0.0f, ListHeight(220.0f, 34.0f)}, false,
+                    ImGuiWindowFlags_NoInputs);
+  for (int i = 0; i < static_cast<int>(items.size()); ++i)
+  {
+    switch (items[i])
+    {
+    case FrameGenItem::Toggle:
+      if (available)
+      {
+        const char* note = !enabled    ? "" :
+                           preparing   ? "Preparing" :
+                           passthrough ? "Native" :
+                                         "";
+        MenuRow(i, "LSFG frame generation", RowKind::Toggle, note, enabled, true);
+      }
+      else
+      {
+        const char* reason = !Config::Get(Config::GFX_LSFG_ENABLED) ? "Off in launcher" :
+                             !installed                             ? "Lossless.dll missing" :
+                                                                      "Unavailable";
+        MenuRow(i, "LSFG frame generation", RowKind::Value, reason, false, false);
+      }
+      break;
+    case FrameGenItem::DllStatus:
+      MenuRow(i, "Lossless.dll", RowKind::Value, installed ? "Installed" : "Missing", false, false);
+      break;
+    case FrameGenItem::Mode:
+      MenuRow(i, "Mode", RowKind::Choice,
+              settings.mode == SwitchLSFGMode::Fixed ? "Fixed" : "Adaptive", false, prepared);
+      break;
+    case FrameGenItem::Multiplier:
+      MenuRow(i, "Multiplier", RowKind::Choice, std::to_string(settings.multiplier) + "x", false,
+              prepared);
+      break;
+    case FrameGenItem::TargetFps:
+      MenuRow(i, "Adaptive target", RowKind::Choice,
+              settings.target_fps == 0u ? "Auto" : (std::to_string(settings.target_fps) + " FPS"),
+              false, prepared);
+      break;
+    case FrameGenItem::Flow:
+    {
+      const char* label = settings.flow_scale > 0.75f  ? "Full" :
+                          settings.flow_scale > 0.375f ? "Half" :
+                                                         "Quarter";
+      MenuRow(i, "Flow resolution", RowKind::Choice, label, false, prepared);
+      break;
+    }
+    case FrameGenItem::Performance:
+      MenuRow(i, "Performance mode", RowKind::Toggle, {}, settings.performance, prepared);
+      break;
+#ifdef __SWITCH2__
+    case FrameGenItem::Fp16:
+      MenuRow(i, "Half precision (FP16)", RowKind::Toggle, {}, settings.fp16, prepared);
+      break;
+    case FrameGenItem::Output120Hz:
+      MenuRow(i, "120 Hz Docked Mode", RowKind::Toggle, {}, settings.high_refresh, prepared);
+      break;
+#endif
+    case FrameGenItem::MakoScaler:
+      MenuRow(i, "MAKO Scaler", RowKind::Toggle, {}, mako.scaler_enabled, true);
+      break;
+    case FrameGenItem::MakoSharpness:
+      MenuRow(i, "MAKO Scaler sharpness", RowKind::Choice,
+              std::to_string(mako.scaler_sharpness) + "%", false, mako.scaler_enabled);
+      break;
+    case FrameGenItem::MakoSmaa:
+      MenuRow(i, "MAKO SMAA", RowKind::Toggle, {}, mako.smaa_enabled, true);
+      break;
+    case FrameGenItem::Back:
+      MenuRow(i, "Back");
+      break;
+    }
+  }
+  ImGui::EndChild();
+  ImGui::Spacing();
+  if (preparing)
+    DimCenteredText("Preparing LSFG shaders from Lossless.dll...");
+  else
+    DimCenteredText("MAKO Scaler and SMAA work without Lossless.dll");
 }
 
 void RenderControllersPage()
@@ -1449,6 +1788,7 @@ void BeginSession(std::string game_path, std::string game_id, unsigned revision,
   s_actions.clear();
   s_show_fps = Config::Get(Config::GFX_SHOW_FPS);
   s_vbi_skip = Config::Get(Config::GFX_HACK_VI_SKIP);
+  DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
   s_is_wii = is_wii;
   s_controller_modes = controller_modes;
   s_controller_player = 0;
@@ -1547,6 +1887,8 @@ void UpdateInput(std::uint64_t down, std::uint64_t held, bool gamecube_adapter, 
   }
   if (down & HidNpadButton_A)
     ActivateSelection();
+  else if (s_page == Page::FrameGeneration && (down & (HidNpadButton_Left | HidNpadButton_Right)))
+    AdjustFrameGenSetting((down & HidNpadButton_Left) ? -1 : 1);
   else if (s_page == Page::GBA && (down & (HidNpadButton_Left | HidNpadButton_Right)))
     ChangeGBASetting((down & HidNpadButton_Left) ? -1 : 1);
 #ifdef __SWITCH2__
@@ -1904,6 +2246,9 @@ void Draw()
   case Page::ControllerModes:
     title = "Player " + std::to_string(s_controller_player + 1) + " Controller";
     break;
+  case Page::FrameGeneration:
+    title = "Frame Generation";
+    break;
   case Page::Skylanders:
   case Page::SkylanderFigures:
     title = "Skylanders Portal";
@@ -1995,6 +2340,9 @@ void Draw()
       break;
     case Page::ControllerModes:
       RenderControllerModesPage();
+      break;
+    case Page::FrameGeneration:
+      RenderFrameGenerationPage();
       break;
     case Page::Alert:
       RenderAlert();

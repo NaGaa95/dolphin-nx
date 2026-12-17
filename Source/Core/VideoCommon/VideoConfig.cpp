@@ -3,7 +3,7 @@
 
 #include "VideoCommon/VideoConfig.h"
 
-#ifdef HAS_DEKO3D
+#ifdef __SWITCH__
 #include "DolphinSwitch/FrameGeneration.h"
 #endif
 
@@ -163,10 +163,16 @@ void VideoConfig::Refresh()
   bHDR = Config::Get(Config::GFX_ENHANCE_HDR_OUTPUT);
 #ifdef HAS_DEKO3D
   bFrameGeneration = DolphinSwitch::FrameGeneration::IsEnabled();
-  frame_generation.multiplier = 2;
+  frame_generation.multiplier =
+      static_cast<u32>(std::clamp(Config::Get(Config::GFX_LSFG_MULTIPLIER), 2, 4));
   const float flow = Config::Get(Config::GFX_LSFG_FLOW_SCALE);
   frame_generation.flow_scale = flow > 0.75f ? 1 : flow > 0.375f ? 2 : 4;
   frame_generation.performance = Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE);
+#ifdef __SWITCH2__
+  frame_generation.fp16 = Config::Get(Config::GFX_LSFG_FP16);
+#else
+  frame_generation.fp16 = false;
+#endif
 #endif
 
   color_correction.bCorrectColorSpace = Config::Get(Config::GFX_CC_CORRECT_COLOR_SPACE);

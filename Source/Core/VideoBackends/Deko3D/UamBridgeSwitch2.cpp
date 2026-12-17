@@ -10,6 +10,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #include <uam2rt.h>
 
@@ -20,6 +21,9 @@ static_assert(int(UamStage_Vertex) == int(Uam2rtStage_Vertex) && int(UamStage_Te
 
 void* UamCompileGlsl(const char* glsl, int stage, size_t* out_size, char** out_log)
 {
+  static std::mutex s_uam_mutex;
+  std::lock_guard<std::mutex> guard(s_uam_mutex);
+
   *out_size = 0;
   *out_log = nullptr;
   size_t size = 0;

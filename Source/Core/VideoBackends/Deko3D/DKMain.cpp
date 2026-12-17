@@ -13,6 +13,9 @@
 #include "VideoBackends/Deko3D/DKBoundingBox.h"
 #include "VideoBackends/Deko3D/DKCommandBufferManager.h"
 #include "VideoBackends/Deko3D/DKContext.h"
+#ifdef HAS_FRAME_GENERATION
+#include "VideoBackends/Deko3D/DKFrameGenerationShaders.h"
+#endif
 #include "VideoBackends/Deko3D/DKGfx.h"
 #include "VideoBackends/Deko3D/DKObjectCache.h"
 #include "VideoBackends/Deko3D/DKPerfQuery.h"
@@ -70,6 +73,13 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
 
   UpdateActiveConfig();
   ShaderCompiler::Initialize();
+#ifdef HAS_FRAME_GENERATION
+  if (DolphinSwitch::FrameGeneration::IsPrepared())
+  {
+    const auto fg = DolphinSwitch::FrameGeneration::GetRuntimeSettings();
+    FrameGeneration::StartPrewarm(fg.performance, fg.fp16);
+  }
+#endif
 
   std::unique_ptr<DKSwapChain> swap_chain;
   if (wsi.render_surface)
@@ -95,6 +105,9 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
 void VideoBackend::Shutdown()
 {
   DolphinSwitch::FrameGeneration::EndDekoSession();
+#ifdef HAS_FRAME_GENERATION
+  FrameGeneration::ShutdownPrewarm();
+#endif
   if (g_dk_context)
     g_dk_context->WaitIdle();
 

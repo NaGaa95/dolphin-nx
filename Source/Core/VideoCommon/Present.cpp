@@ -18,12 +18,20 @@
 #include "VideoCommon/FrameDumper.h"
 #include "VideoCommon/FrameGeneration.h"
 #ifdef __SWITCH__
-#include "DolphinSwitch/GameShare.h"
-#include "DolphinSwitch/ScreenLayout.h"
+#include <algorithm>
+#include <chrono>
 #include "Common/SwitchSaltyNX.h"
+#ifdef __SWITCH2__
+#include "Common/nx2_platform.h"
+#endif
+#include "DolphinSwitch/FrameGeneration.h"
+#include "DolphinSwitch/GameShare.h"
+#include "DolphinSwitch/RuntimeOverlay.h"
+#include "DolphinSwitch/ScreenLayout.h"
+#include "VideoCommon/MakoPostProcessor.h"
 #endif
 #ifdef HAS_DEKO3D
-#include "DolphinSwitch/FrameGeneration.h"
+#include "VideoBackends/Deko3D/DKFrameGenerationShaders.h"
 #endif
 #include "VideoCommon/FramebufferManager.h"
 #include "VideoCommon/OnScreenUI.h"
@@ -912,6 +920,27 @@ void Presenter::RenderXFBToScreen(const MathUtil::Rectangle<int>& target_rc,
   // If there's multiple source layers, they should all be copied.
   else
   {
+#ifdef __SWITCH__
+    if (g_ActiveConfig.stereo_mode == StereoMode::Off &&
+        g_backend_info.api_type == APIType::Vulkan)
+    {
+      const auto mako = DolphinSwitch::FrameGeneration::GetMakoPostConfig();
+      if (mako.smaa_enabled || mako.scaler_enabled)
+      {
+        if (!m_mako_post)
+          m_mako_post = std::make_unique<MakoPostProcessor>();
+        const auto out =
+            m_mako_post->Process(source_texture, source_rc, target_rc, mako.smaa_enabled,
+                                 mako.scaler_enabled, mako.scaler_sharpness);
+        m_post_processor->BlitFromTexture(target_rc, out.source_rc, out.texture);
+        return;
+      }
+      else if (m_mako_post)
+      {
+        m_mako_post->Process(source_texture, source_rc, target_rc, false, false, 0);
+      }
+    }
+#endif
     m_post_processor->BlitFromTexture(target_rc, source_rc, source_texture);
   }
 }
@@ -952,17 +981,35 @@ void Presenter::Present(PresentInfo* present_info)
   if (present_info != nullptr)
     present_time = GetUpdatedPresentationTime(present_info->intended_present_time);
 
-  if (const u32 generated_frames = GenerateFrames(present_info); generated_frames != 0)
+  const u32 generated_frames = GenerateFrames(present_info);
+#ifdef HAS_DEKO3D
+  DolphinSwitch::FrameGeneration::SetDekoFifoPacingActive(generated_frames != 0);
+#endif
+  if (generated_frames != 0)
   {
     const MathUtil::Rectangle<int> source_rc = AdjustForCustomCrop(
         MathUtil::Rectangle<int>(0, 0, m_xfb_rect.GetWidth(), m_xfb_rect.GetHeight()));
     const DT step = m_real_frame_interval / (generated_frames + 1);
+#ifdef HAS_DEKO3D
+    // On Switch Deko3D/Drako3D, the triple/quad-buffered FIFO swapchain paces generated and real
+    // frames at exact hardware VBlanks without blocking the video/CPU thread in SleepUntil(+step).
+    constexpr bool fifo_paced = true;
+#else
+    constexpr bool fifo_paced = false;
+#endif
 
     for (u32 i = 0; i < generated_frames; ++i)
     {
-      PresentFrame(m_frame_generator->GetGeneratedFrame(i), source_rc, *present_time, nullptr);
-      *present_time += step;
+      PresentFrame(m_frame_generator->GetGeneratedFrame(i), source_rc,
+                   (fifo_paced && i > 0) ? std::nullopt : present_time, nullptr);
+      if (!fifo_paced && present_time)
+        *present_time += step;
     }
+    if (fifo_paced)
+      present_time.reset();
+#ifdef __SWITCH__
+    DolphinSwitch::FrameGeneration::AddGeneratedCount(generated_frames);
+#endif
   }
 
   PresentFrame(m_xfb_entry ? m_xfb_entry->texture.get() : nullptr, AdjustForCustomCrop(m_xfb_rect),
@@ -1014,24 +1061,30 @@ void Presenter::PresentFrame(const AbstractTexture* texture,
     if (present_time)
     {
       Core::System::GetInstance().GetCoreTiming().SleepUntil(*present_time);
-
-      if (present_info != nullptr)
-      {
-        present_info->actual_present_time = Clock::now();
-        present_info->present_time_accuracy = PresentInfo::PresentTimeAccuracy::PresentInProgress;
-      }
     }
 
+    if (present_info != nullptr)
+    {
+      present_info->actual_present_time = Clock::now();
+      present_info->present_time_accuracy = PresentInfo::PresentTimeAccuracy::PresentInProgress;
+    }
+
+#ifdef __SWITCH__
+    const bool is_unique_frame =
+        backbuffer_bound && texture && present_info &&
+        present_info->reason != PresentInfo::PresentReason::VideoInterfaceDuplicate;
+    DolphinSwitch::FrameGeneration::SetNextPresentIsUnique(is_unique_frame);
+#endif
     g_gfx->PresentBackbuffer();
 #ifdef __SWITCH__
-    if (backbuffer_bound && texture && present_info &&
-        present_info->reason != PresentInfo::PresentReason::VideoInterfaceDuplicate)
+    if (is_unique_frame)
     {
       saltynx_set_resolution(source_rc.GetWidth(), source_rc.GetHeight());
+      const u32 lsfg_generated = DolphinSwitch::FrameGeneration::TakeGeneratedCount();
 #ifdef DOLPHIN_SWITCH_DEKO3D_RUNTIME
-      saltynx_frame(1);
+      saltynx_frame_count(1, 1u + lsfg_generated);
 #else
-      saltynx_frame(g_backend_info.api_type == APIType::Vulkan ? 3 : 2);
+      saltynx_frame_count(g_backend_info.api_type == APIType::Vulkan ? 3 : 2, 1u + lsfg_generated);
 #endif
     }
 #endif
@@ -1046,11 +1099,73 @@ void Presenter::UpdateFrameGenerator()
   std::optional<FrameGenerationConfig> config;
 #ifdef HAS_DEKO3D
   const bool enabled = DolphinSwitch::FrameGeneration::IsEnabled();
+  const bool prepared_flag = DolphinSwitch::FrameGeneration::IsPrepared();
+  const auto settings = DolphinSwitch::FrameGeneration::GetRuntimeSettings();
+#ifdef __SWITCH2__
+  const u32 display_hz = static_cast<u32>(std::max(60, nx2DisplayRefreshRate()));
+#else
+  const u32 display_hz = 60u;
+#endif
+  const SwitchLSFGSchedulerConfig sched_cfg{
+      .mode = settings.mode,
+      .multiplier = settings.multiplier,
+      .targetFps = settings.target_fps,
+      .displayRefreshHz = display_hz,
+  };
+  m_lsfg_scheduler.Configure(sched_cfg);
+
+  if (prepared_flag && !enabled)
+  {
+    // Keep the selected (performance, fp16) shader variant pre-warmed while off so toggling LSFG
+    // in the Quick Menu activates immediately without a Preparing stall.
+    Deko3D::FrameGeneration::StartPrewarm(settings.performance, settings.fp16);
+    DolphinSwitch::FrameGeneration::SetDekoPreparing(false);
+  }
+  else if (enabled)
+  {
+    FrameGenerationConfig desired;
+    desired.multiplier = SwitchLSFGScheduler::RequiredGeneratedCapacity(sched_cfg) + 1u;
+    desired.flow_scale = settings.flow_scale > 0.75f ? 1 : settings.flow_scale > 0.375f ? 2 : 4;
+    desired.performance = settings.performance;
+    desired.fp16 = settings.fp16;
+
+    Deko3D::FrameGeneration::PreparedCacheEntry entry;
+    const auto prewarm_state =
+        Deko3D::FrameGeneration::PollPrepared(desired.performance, desired.fp16, &entry);
+    if (prewarm_state == Deko3D::FrameGeneration::PrewarmState::Preparing)
+    {
+      DolphinSwitch::FrameGeneration::SetDekoPreparing(true);
+      if (m_frame_generator)
+      {
+        m_frame_generator.reset();
+        m_frame_generation_config.reset();
+        m_lsfg_scheduler.Reset();
+        m_lsfg_deko_generated_last = false;
+      }
+      return;
+    }
+    DolphinSwitch::FrameGeneration::SetDekoPreparing(false);
+    if (prewarm_state == Deko3D::FrameGeneration::PrewarmState::Failed)
+    {
+      DolphinSwitch::FrameGeneration::DisableDekoSession(
+          entry.error.empty() ? "LSFG shader preparation failed" : entry.error);
+      m_frame_generator.reset();
+      m_frame_generation_config.reset();
+      m_lsfg_scheduler.Reset();
+      m_lsfg_deko_generated_last = false;
+      return;
+    }
+    config = desired;
+  }
+  else
+  {
+    DolphinSwitch::FrameGeneration::SetDekoPreparing(false);
+  }
 #else
   const bool enabled = g_ActiveConfig.bFrameGeneration;
-#endif
   if (enabled)
     config = g_ActiveConfig.frame_generation;
+#endif
 
   if (config == m_frame_generation_config)
     return;
@@ -1059,6 +1174,12 @@ void Presenter::UpdateFrameGenerator()
   m_frame_generator.reset();
   m_last_real_frame_time = {};
   m_real_frame_interval = {};
+#ifdef HAS_DEKO3D
+  m_lsfg_scheduler.Reset();
+  m_lsfg_deko_generated_last = false;
+  if (!config)
+    DolphinSwitch::FrameGeneration::SetDekoHighFPSPassthrough(false);
+#endif
 
   if (config)
     m_frame_generator = g_gfx->CreateFrameGenerator(*config);
@@ -1068,9 +1189,75 @@ u32 Presenter::GenerateFrames(const PresentInfo* present_info)
 {
   UpdateFrameGenerator();
 
-  if (!m_frame_generator || !m_xfb_entry || present_info == nullptr ||
-      present_info->reason == PresentInfo::PresentReason::VideoInterfaceDuplicate ||
+  if (!m_frame_generator || m_frame_generator->Failed() || !m_xfb_entry ||
       g_ActiveConfig.stereo_mode != StereoMode::Off)
+  {
+    return 0;
+  }
+
+#ifdef HAS_DEKO3D
+  const bool new_real_frame =
+      present_info != nullptr &&
+      present_info->reason != PresentInfo::PresentReason::VideoInterfaceDuplicate;
+  const u32 speed_state = DolphinSwitch::FrameGeneration::GetSpeedControlState();
+  const bool fast_forward = (speed_state & 1u) != 0u;
+  const bool overlay_visible = DolphinSwitch::RuntimeOverlay::IsVisible();
+  const bool enabled = DolphinSwitch::FrameGeneration::IsEnabled();
+  const bool active = enabled && !overlay_visible && !fast_forward;
+  const bool reset_session = DolphinSwitch::FrameGeneration::ConsumeSessionReset();
+
+  const double now_sec =
+      static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              Clock::now().time_since_epoch())
+                              .count()) *
+      1e-9;
+  const SwitchLSFGFramePlan plan =
+      m_lsfg_scheduler.Evaluate(now_sec, active, new_real_frame, speed_state, reset_session);
+
+  if (active && plan.smoothedSourceFps > 0.0f)
+    DolphinSwitch::FrameGeneration::ReportSmoothedSourceFps(plan.smoothedSourceFps);
+
+  if (!active || !new_real_frame)
+  {
+    if (plan.resetHistory)
+      m_frame_generator->Reset();
+    if (!active)
+    {
+      DolphinSwitch::FrameGeneration::SetDekoHighFPSPassthrough(false);
+      m_lsfg_deko_generated_last = false;
+    }
+    return 0;
+  }
+
+  DolphinSwitch::FrameGeneration::SetDekoHighFPSPassthrough(plan.highRatePassthrough);
+
+  if (plan.highRatePassthrough && !plan.updateHistory)
+  {
+    m_lsfg_deko_generated_last = false;
+    return 0;
+  }
+
+  if (!plan.updateHistory)
+    return 0;
+
+  if (plan.resetHistory || !m_lsfg_deko_generated_last)
+    m_frame_generator->Reset();
+
+  const double smoothed_sec = std::clamp(
+      m_lsfg_scheduler.SmoothedIntervalSec() > 0.0 ? m_lsfg_scheduler.SmoothedIntervalSec() :
+                                                     (1.0 / 30.0),
+      1.0 / 120.0, 0.25);
+  m_real_frame_interval =
+      std::chrono::nanoseconds(static_cast<s64>(smoothed_sec * 1'000'000'000.0));
+
+  const u32 generated = m_frame_generator->Generate(
+      m_xfb_entry->texture.get(), m_xfb_rect, plan.count > 0u ? plan.timestamps.data() : nullptr,
+      plan.count);
+  m_lsfg_deko_generated_last = !m_frame_generator->Failed();
+  return generated;
+#else
+  if (present_info == nullptr ||
+      present_info->reason == PresentInfo::PresentReason::VideoInterfaceDuplicate)
   {
     return 0;
   }
@@ -1097,21 +1284,13 @@ u32 Presenter::GenerateFrames(const PresentInfo* present_info)
   const DT needed = m_frame_generator->GetDisplayInterval() * (generated_frames + 1);
   if (!g_ActiveConfig.bFrameGenerationHighRefreshRate && m_real_frame_interval * 10 < needed * 9)
   {
-#ifdef HAS_DEKO3D
-    DolphinSwitch::FrameGeneration::SetDekoHighFPSPassthrough(true);
-#endif
     m_frame_generator->Reset();
     return 0;
   }
 
-#ifdef HAS_DEKO3D
-  DolphinSwitch::FrameGeneration::SetDekoHighFPSPassthrough(false);
+  return m_frame_generator->Generate(m_xfb_entry->texture.get(), m_xfb_rect, nullptr,
+                                     generated_frames);
 #endif
-
-  if (!m_frame_generator->Generate(m_xfb_entry->texture.get(), m_xfb_rect))
-    return 0;
-
-  return generated_frames;
 }
 
 TimePoint Presenter::GetUpdatedPresentationTime(TimePoint intended_presentation_time)

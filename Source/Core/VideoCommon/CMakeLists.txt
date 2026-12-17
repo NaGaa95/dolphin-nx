@@ -253,6 +253,14 @@ PRIVATE
   tinygltf
 )
 
+if(DOLPHIN_SWITCH)
+  target_sources(videocommon PRIVATE
+    MakoPostProcessor.cpp
+    MakoPostProcessor.h
+    MakoSmaaTables.h
+  )
+endif()
+
 if(NOT DOLPHIN_SWITCH)
   target_link_libraries(videocommon PRIVATE implot)
 endif()

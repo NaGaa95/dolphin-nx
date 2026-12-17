@@ -112,6 +112,7 @@ struct FrameGenerationConfig
   u32 multiplier = 2;
   u32 flow_scale = 4;
   bool performance = true;
+  bool fp16 = false;
 
   bool operator==(const FrameGenerationConfig&) const = default;
 };

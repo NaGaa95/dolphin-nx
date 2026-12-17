@@ -5,6 +5,9 @@
 
 #include "Common/Flag.h"
 #include "Common/MathUtil.h"
+#ifdef __SWITCH__
+#include "Common/SwitchLSFGScheduler.h"
+#endif
 
 #include "VideoCommon/OnScreenUIKeyMap.h"
 #include "VideoCommon/TextureCacheBase.h"
@@ -25,6 +28,7 @@ enum class DolphinKey;
 namespace VideoCommon
 {
 class FrameGenerator;
+class MakoPostProcessor;
 class OnScreenUI;
 class PostProcessing;
 
@@ -173,6 +177,9 @@ private:
   int m_last_window_request_height = 0;
 
   std::unique_ptr<VideoCommon::PostProcessing> m_post_processor;
+#ifdef __SWITCH__
+  std::unique_ptr<VideoCommon::MakoPostProcessor> m_mako_post;
+#endif
   std::unique_ptr<VideoCommon::OnScreenUI> m_onscreen_ui;
 
   u64 m_frame_count = 0;
@@ -208,6 +215,10 @@ private:
   std::optional<FrameGenerationConfig> m_frame_generation_config;
   TimePoint m_last_real_frame_time{};
   DT m_real_frame_interval{};
+#ifdef HAS_DEKO3D
+  SwitchLSFGScheduler m_lsfg_scheduler;
+  bool m_lsfg_deko_generated_last = false;
+#endif
 };
 
 }  // namespace VideoCommon
