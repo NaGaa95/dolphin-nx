@@ -8073,14 +8073,14 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
   static constexpr std::array<std::string_view, 3> MULT_STRINGS = {"2", "3", "4"};
   static constexpr std::array<std::string_view, 3> MULT_LABELS = {"2x", "3x", "4x"};
 #ifdef __SWITCH2__
-  static constexpr std::array<int, 5> TARGET_VALUES = {0, 50, 60, 90, 120};
-  static constexpr std::array<std::string_view, 5> TARGET_STRINGS = {"0", "50", "60", "90", "120"};
-  static constexpr std::array<std::string_view, 5> TARGET_LABELS = {"Auto", "50 FPS", "60 FPS",
-                                                                    "90 FPS", "120 FPS"};
+  static constexpr std::array<int, 4> TARGET_VALUES = {0, 60, 90, 120};
+  static constexpr std::array<std::string_view, 4> TARGET_STRINGS = {"0", "60", "90", "120"};
+  static constexpr std::array<std::string_view, 4> TARGET_LABELS = {"Auto", "60 FPS", "90 FPS",
+                                                                    "120 FPS"};
 #else
-  static constexpr std::array<int, 3> TARGET_VALUES = {0, 50, 60};
-  static constexpr std::array<std::string_view, 3> TARGET_STRINGS = {"0", "50", "60"};
-  static constexpr std::array<std::string_view, 3> TARGET_LABELS = {"Auto", "50 FPS", "60 FPS"};
+  static constexpr std::array<int, 2> TARGET_VALUES = {0, 60};
+  static constexpr std::array<std::string_view, 2> TARGET_STRINGS = {"0", "60"};
+  static constexpr std::array<std::string_view, 2> TARGET_LABELS = {"Auto", "60 FPS"};
 #endif
   // LSFG's optical-flow resolutions; the console's default is the recommended one.
   static constexpr std::array<float, 3> FLOW_SCALES = {0.25f, 0.5f, 1.0f};
@@ -8204,34 +8204,37 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
               ready || enabled});
         push(FgRow::DllStatus, {"Lossless.dll", installed ? "Installed" : "Missing", false, false,
                                 false, true, true, installed ? ui::GOOD : ui::WARNING});
-        push(FgRow::Mode,
-             {"Frame generation mode", std::string(MODE_LABELS[mode]), ready && enabled});
-        if (mode == 1)
-          push(FgRow::Multiplier, {"Multiplier", std::string(MULT_LABELS[mult]), ready && enabled});
-        else
-          push(FgRow::TargetFps,
-               {"Adaptive target", std::string(TARGET_LABELS[target]), ready && enabled});
-        push(FgRow::Flow, {"Flow resolution", std::string(FLOW_LABELS[flow]), ready && enabled});
-        push(FgRow::Performance,
-             {"Performance mode",
-              per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGPerformanceMode",
-                                          Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE)) :
-                         std::string(performance ? "On" : "Off"),
-              ready && enabled});
+        if (enabled)
+        {
+          push(FgRow::Mode,
+               {"Frame generation mode", std::string(MODE_LABELS[mode]), ready && enabled});
+          if (mode == 1)
+            push(FgRow::Multiplier, {"Multiplier", std::string(MULT_LABELS[mult]), ready && enabled});
+          else
+            push(FgRow::TargetFps,
+                 {"Adaptive target", std::string(TARGET_LABELS[target]), ready && enabled});
+          push(FgRow::Flow, {"Flow resolution", std::string(FLOW_LABELS[flow]), ready && enabled});
+          push(FgRow::Performance,
+               {"Performance mode",
+                per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGPerformanceMode",
+                                            Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE)) :
+                           std::string(performance ? "On" : "Off"),
+                ready && enabled});
 #ifdef __SWITCH2__
-        push(FgRow::Fp16,
-             {"Half precision (FP16)",
-              per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGFp16",
-                                          Config::Get(Config::GFX_LSFG_FP16)) :
-                         std::string(effective_fp16() ? "On" : "Off"),
-              ready && enabled});
-        push(FgRow::Output120Hz,
-             {"120 Hz Docked Mode",
-              per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFG120HzOutput",
-                                          Config::Get(Config::GFX_LSFG_120HZ_OUTPUT)) :
-                         std::string(effective_120hz() ? "On" : "Off"),
-              ready && enabled});
+          push(FgRow::Fp16,
+               {"Half precision (FP16)",
+                per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGFp16",
+                                            Config::Get(Config::GFX_LSFG_FP16)) :
+                           std::string(effective_fp16() ? "On" : "Off"),
+                ready && enabled});
+          push(FgRow::Output120Hz,
+               {"120 Hz Docked Mode",
+                per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFG120HzOutput",
+                                            Config::Get(Config::GFX_LSFG_120HZ_OUTPUT)) :
+                           std::string(effective_120hz() ? "On" : "Off"),
+                ready && enabled});
 #endif
+        }
         // Independent open MAKO post-processing (works without LSFG / Lossless.dll).
         push(FgRow::MakoScaler,
              {"MAKO Scaler",
@@ -8239,8 +8242,11 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
                                           Config::Get(Config::GFX_MAKO_SCALER)) :
                          std::string(mako_scaler ? "On" : "Off"),
               true});
-        push(FgRow::MakoSharpness,
-             {"MAKO Scaler sharpness", std::string(SHARP_LABELS[mako_sharp]), mako_scaler});
+        if (mako_scaler)
+        {
+          push(FgRow::MakoSharpness,
+               {"MAKO Scaler sharpness", std::string(SHARP_LABELS[mako_sharp]), mako_scaler});
+        }
         push(FgRow::MakoSmaa,
              {"MAKO SMAA",
               per_game ? PerGameBoolLabel(*game, "Video_Settings", "MakoSMAA",

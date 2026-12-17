@@ -707,22 +707,27 @@ bool IsFrameGenBackendSupported()
 std::vector<FrameGenItem> BuildFrameGenItems()
 {
   const auto settings = DolphinSwitch::FrameGeneration::GetRuntimeSettings();
+  const auto mako = DolphinSwitch::FrameGeneration::GetMakoPostConfig();
+  const bool prepared = IsFrameGenBackendSupported() && DolphinSwitch::FrameGeneration::IsPrepared();
   std::vector<FrameGenItem> items;
   items.push_back(FrameGenItem::Toggle);
-  items.push_back(FrameGenItem::DllStatus);
-  items.push_back(FrameGenItem::Mode);
-  if (settings.mode == SwitchLSFGMode::Fixed)
-    items.push_back(FrameGenItem::Multiplier);
-  else
-    items.push_back(FrameGenItem::TargetFps);
-  items.push_back(FrameGenItem::Flow);
-  items.push_back(FrameGenItem::Performance);
+  if (prepared)
+  {
+    items.push_back(FrameGenItem::Mode);
+    if (settings.mode == SwitchLSFGMode::Fixed)
+      items.push_back(FrameGenItem::Multiplier);
+    else
+      items.push_back(FrameGenItem::TargetFps);
+    items.push_back(FrameGenItem::Flow);
+    items.push_back(FrameGenItem::Performance);
 #ifdef __SWITCH2__
-  items.push_back(FrameGenItem::Fp16);
-  items.push_back(FrameGenItem::Output120Hz);
+    items.push_back(FrameGenItem::Fp16);
+    items.push_back(FrameGenItem::Output120Hz);
 #endif
+  }
   items.push_back(FrameGenItem::MakoScaler);
-  items.push_back(FrameGenItem::MakoSharpness);
+  if (mako.scaler_enabled)
+    items.push_back(FrameGenItem::MakoSharpness);
   items.push_back(FrameGenItem::MakoSmaa);
   items.push_back(FrameGenItem::Back);
   return items;
@@ -819,9 +824,9 @@ void AdjustFrameGenSetting(int delta)
   case FrameGenItem::TargetFps:
   {
 #ifdef __SWITCH2__
-    static constexpr std::array<int, 5> targets = {0, 50, 60, 90, 120};
+    static constexpr std::array<int, 4> targets = {0, 60, 90, 120};
 #else
-    static constexpr std::array<int, 3> targets = {0, 50, 60};
+    static constexpr std::array<int, 2> targets = {0, 60};
 #endif
     const int cur_val = static_cast<int>(DolphinSwitch::FrameGeneration::GetTargetFps());
     int idx = 0;
