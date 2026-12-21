@@ -23,6 +23,7 @@
 #include "VideoBackends/Deko3D/DKShaderCompiler.h"
 #include "VideoBackends/Deko3D/DKStateTracker.h"
 #include "VideoBackends/Deko3D/DKSwapChain.h"
+#include "VideoBackends/Deko3D/DKTexture.h"
 #include "VideoBackends/Deko3D/DKVertexManager.h"
 
 #include "VideoCommon/VideoCommon.h"
@@ -118,6 +119,7 @@ void VideoBackend::Shutdown()
   g_dk_object_cache.reset();
   g_dk_command_buffer_mgr.reset();
   DKShaderCode::ReleaseMemory();
+  DKTexture::ReleaseMemory();
   g_dk_context.reset();
 }
 }

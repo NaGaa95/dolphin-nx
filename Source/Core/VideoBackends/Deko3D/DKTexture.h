@@ -18,12 +18,19 @@
 
 namespace Deko3D
 {
+struct DKTexturePoolBlock;
+
 class DKTexture final : public AbstractTexture
 {
 public:
   DKTexture(const TextureConfig& config, dk::UniqueMemBlock memblock, const dk::ImageLayout& layout,
             const dk::Image& image, const DkImageDescriptor& descriptor);
+  DKTexture(const TextureConfig& config, std::shared_ptr<DKTexturePoolBlock> pool_block,
+            u32 pool_offset, const dk::ImageLayout& layout, const dk::Image& image,
+            const DkImageDescriptor& descriptor);
   ~DKTexture() override;
+
+  static void ReleaseMemory();
 
   static std::unique_ptr<DKTexture> Create(const TextureConfig& config, std::string_view name);
 
@@ -51,6 +58,8 @@ public:
 
 private:
   dk::UniqueMemBlock m_memblock;
+  std::shared_ptr<DKTexturePoolBlock> m_pool_block;
+  u32 m_pool_offset = 0;
   dk::ImageLayout m_layout;
   dk::Image m_image;
 
