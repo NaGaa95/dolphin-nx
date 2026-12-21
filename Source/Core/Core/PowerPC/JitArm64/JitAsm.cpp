@@ -261,6 +261,7 @@ void JitArm64::GenerateAsm()
   GenerateCommonAsm();
 
   FlushIcacheWxX();
+  m_far_code.FlushIcacheWxX();
 }
 
 void JitArm64::GenerateCommonAsm()
