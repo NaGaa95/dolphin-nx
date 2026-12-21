@@ -7,8 +7,12 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <map>
 #include <memory>
+#include <vector>
 
 #include "Common/Align.h"
 #include "Common/Assert.h"
@@ -69,6 +73,120 @@ DkTileSize PickTileSize(const TextureConfig& config)
 
   return static_cast<DkTileSize>(tile);
 }
+
+constexpr u32 TEXTURE_POOL_BLOCK_SIZE = 8 * 1024 * 1024;
+constexpr u32 TEXTURE_POOL_MAX_ALLOC = 2 * 1024 * 1024;
+constexpr u32 TEXTURE_POOL_MAX_ALIGN = 0x10000;
+static_assert(TEXTURE_POOL_BLOCK_SIZE % DK_MEMBLOCK_ALIGNMENT == 0);
+
+std::vector<std::shared_ptr<DKTexturePoolBlock>> s_texture_pool_blocks;
+}
+
+struct DKTexturePoolBlock
+{
+  std::unique_ptr<void, decltype(&std::free)> storage{nullptr, &std::free};
+  dk::UniqueMemBlock memory;
+  u32 size = 0;
+  std::map<u32, u32> free_ranges;
+};
+
+namespace
+{
+bool IsBlockEmpty(const DKTexturePoolBlock& block)
+{
+  return block.free_ranges.size() == 1 && block.free_ranges.begin()->second == block.size;
+}
+
+bool AllocateTextureMemory(DkDevice device, u32 size, u32 alignment,
+                           std::shared_ptr<DKTexturePoolBlock>* out_block, u32* out_offset)
+{
+  const auto take = [&](const std::shared_ptr<DKTexturePoolBlock>& block) {
+    for (auto it = block->free_ranges.begin(); it != block->free_ranges.end(); ++it)
+    {
+      const u32 range_start = it->first;
+      const u32 range_size = it->second;
+      const u32 aligned = Common::AlignUp(range_start, alignment);
+      const u32 pad = aligned - range_start;
+      if (pad > range_size || range_size - pad < size)
+        continue;
+
+      const u32 range_end = range_start + range_size;
+      const u32 alloc_end = aligned + size;
+      block->free_ranges.erase(it);
+      if (pad != 0)
+        block->free_ranges.emplace(range_start, pad);
+      if (alloc_end < range_end)
+        block->free_ranges.emplace(alloc_end, range_end - alloc_end);
+
+      *out_block = block;
+      *out_offset = aligned;
+      return true;
+    }
+    return false;
+  };
+
+  for (const auto& block : s_texture_pool_blocks)
+  {
+    if (take(block))
+      return true;
+  }
+
+  std::unique_ptr<void, decltype(&std::free)> storage(
+      std::aligned_alloc(DK_MEMBLOCK_ALIGNMENT, TEXTURE_POOL_BLOCK_SIZE), &std::free);
+  if (!storage)
+    return false;
+
+  dk::UniqueMemBlock memory = dk::MemBlockMaker{device, TEXTURE_POOL_BLOCK_SIZE}
+                                  .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
+                                  .setStorage(storage.get())
+                                  .create();
+  if (!memory)
+    return false;
+
+  auto block = std::make_shared<DKTexturePoolBlock>();
+  block->storage = std::move(storage);
+  block->memory = std::move(memory);
+  block->size = TEXTURE_POOL_BLOCK_SIZE;
+  block->free_ranges.emplace(0, TEXTURE_POOL_BLOCK_SIZE);
+  s_texture_pool_blocks.push_back(block);
+  return take(block);
+}
+
+void FreeTextureMemory(DKTexturePoolBlock& block, u32 offset, u32 size)
+{
+  u32 start = offset;
+  u32 end = offset + size;
+
+  auto next = block.free_ranges.lower_bound(offset);
+  if (next != block.free_ranges.begin())
+  {
+    const auto previous = std::prev(next);
+    DEBUG_ASSERT(previous->first + previous->second <= start);
+    if (previous->first + previous->second == start)
+    {
+      start = previous->first;
+      block.free_ranges.erase(previous);
+    }
+  }
+  if (next != block.free_ranges.end())
+  {
+    DEBUG_ASSERT(end <= next->first);
+    if (next->first == end)
+    {
+      end += next->second;
+      block.free_ranges.erase(next);
+    }
+  }
+  block.free_ranges.emplace(start, end - start);
+
+  if (IsBlockEmpty(block) &&
+      std::count_if(s_texture_pool_blocks.begin(), s_texture_pool_blocks.end(),
+                    [](const auto& other) { return IsBlockEmpty(*other); }) > 1)
+  {
+    std::erase_if(s_texture_pool_blocks,
+                  [&](const auto& other) { return other.get() == &block; });
+  }
+}
 }
 
 DKTexture::DKTexture(const TextureConfig& config, dk::UniqueMemBlock memblock,
@@ -79,15 +197,44 @@ DKTexture::DKTexture(const TextureConfig& config, dk::UniqueMemBlock memblock,
 {
 }
 
+DKTexture::DKTexture(const TextureConfig& config, std::shared_ptr<DKTexturePoolBlock> pool_block,
+                     u32 pool_offset, const dk::ImageLayout& layout, const dk::Image& image,
+                     const DkImageDescriptor& descriptor)
+    : AbstractTexture(config), m_pool_block(std::move(pool_block)), m_pool_offset(pool_offset),
+      m_layout(layout), m_image(image), m_descriptor(descriptor)
+{
+}
+
 DKTexture::~DKTexture()
 {
   if (DKStateTracker* state_tracker = DKStateTracker::GetInstance())
     state_tracker->UnbindTexture(this);
 
-  if (m_memblock)
+  if (m_memblock || m_pool_block)
     MemoryTracker::Unregister(dkImageGetGpuAddr(&m_image));
 
-  DeferMemBlockDestruction(std::move(m_memblock));
+  if (m_pool_block)
+  {
+    auto release = [block = std::move(m_pool_block), offset = m_pool_offset,
+                    size = static_cast<u32>(m_layout.getSize())] {
+      FreeTextureMemory(*block, offset, size);
+    };
+    if (g_dk_command_buffer_mgr)
+      g_dk_command_buffer_mgr->DeferCleanup(std::move(release));
+    else
+      release();
+  }
+  else
+  {
+    DeferMemBlockDestruction(std::move(m_memblock));
+  }
+}
+
+void DKTexture::ReleaseMemory()
+{
+  for (const auto& block : s_texture_pool_blocks)
+    DEBUG_ASSERT(block.use_count() == 1);
+  s_texture_pool_blocks.clear();
 }
 
 DkImageFormat DKTexture::GetDkFormatForHostTextureFormat(AbstractTextureFormat format)
@@ -159,30 +306,53 @@ std::unique_ptr<DKTexture> DKTexture::Create(const TextureConfig& config, std::s
   dk::ImageLayout layout;
   layout_maker.initialize(layout);
 
-  dk::UniqueMemBlock memblock =
-      dk::MemBlockMaker{device, static_cast<u32>(Common::AlignUp(
-                                    layout.getSize(),
-                                    std::max<u64>(layout.getAlignment(), DK_MEMBLOCK_ALIGNMENT)))}
-          .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
-          .create();
-  if (!memblock)
-  {
-    ERROR_LOG_FMT(VIDEO, "deko3d: failed to allocate image memory for '{}'", name);
-    return nullptr;
-  }
+  dk::UniqueMemBlock memblock;
+  std::shared_ptr<DKTexturePoolBlock> pool_block;
+  u32 pool_offset = 0;
+
+  const u64 image_size = layout.getSize();
+  const u64 image_align = layout.getAlignment();
+  const bool can_pool = !config.IsRenderTarget() && !IsDepthFormat(config.format) &&
+                        image_size > 0 && image_size <= TEXTURE_POOL_MAX_ALLOC &&
+                        image_align > 0 && image_align <= TEXTURE_POOL_MAX_ALIGN;
 
   dk::Image image;
-  image.initialize(layout, memblock, 0);
+  if (can_pool && AllocateTextureMemory(device, static_cast<u32>(image_size),
+                                        static_cast<u32>(image_align), &pool_block, &pool_offset))
+  {
+    image.initialize(layout, pool_block->memory, pool_offset);
+    DEBUG_ASSERT(dkImageGetGpuAddr(&image) % image_align == 0);
+  }
+  else
+  {
+    memblock =
+        dk::MemBlockMaker{device, static_cast<u32>(Common::AlignUp(
+                                      image_size, std::max<u64>(image_align,
+                                                                DK_MEMBLOCK_ALIGNMENT)))}
+            .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
+            .create();
+    if (!memblock)
+    {
+      ERROR_LOG_FMT(VIDEO, "deko3d: failed to allocate image memory for '{}'", name);
+      return nullptr;
+    }
+    image.initialize(layout, memblock, 0);
+  }
 
   dk::ImageView view{image};
   DkImageDescriptor descriptor{};
   dkImageDescriptorInitialize(&descriptor, &view, config.IsComputeImage(), false);
 
-  MemoryTracker::Register(dkImageGetGpuAddr(&image), layout.getSize(),
+  MemoryTracker::Register(dkImageGetGpuAddr(&image), image_size,
                           fmt::format("image '{}' {}x{}x{} fmt {} rt {}", name, config.width,
                                       config.height, config.layers, static_cast<int>(config.format),
                                       config.IsRenderTarget()));
 
+  if (pool_block)
+  {
+    return std::make_unique<DKTexture>(config, std::move(pool_block), pool_offset, layout, image,
+                                       descriptor);
+  }
   return std::make_unique<DKTexture>(config, std::move(memblock), layout, image, descriptor);
 }
 
