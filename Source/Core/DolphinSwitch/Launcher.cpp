@@ -608,6 +608,7 @@ public:
       m_read_only = errno != ENOENT;
       return false;
     }
+    std::setvbuf(file, nullptr, _IOFBF, 64 * 1024);
     char line[4096];
     while (std::fgets(line, sizeof(line), file))
     {
@@ -640,15 +641,10 @@ public:
     FILE* file = std::fopen(temporary.c_str(), "wb");
     if (!file)
       return false;
-    bool ok = std::fputs("# Dolphin NX SDL launcher\n", file) >= 0;
+    std::string text = "# Dolphin NX SDL launcher\n";
     for (const auto& [key, value] : m_values)
-    {
-      if (!ok || std::fprintf(file, "%s = %s\n", key.c_str(), value.c_str()) < 0)
-      {
-        ok = false;
-        break;
-      }
-    }
+      text += key + " = " + value + "\n";
+    bool ok = std::fwrite(text.data(), 1, text.size(), file) == text.size();
     if (std::fflush(file) != 0)
       ok = false;
     if (::fsync(::fileno(file)) != 0)
@@ -1472,9 +1468,6 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
     {"DSP emulation", "Audio emulation",
      "Selects how Dolphin emulates the console DSP. HLE is faster; LLE is more accurate and can be "
      "required by unusual audio software."},
-    {"Audio latency", "Audio latency / stability",
-     "Sets the target audio latency. Lower values respond faster but are more likely to crackle "
-     "when emulation frame times fluctuate."},
     {"Audio buffer size", "Audio latency / stability",
      "Sets the number of samples buffered by Dolphin's audio mixer. Larger buffers tolerate stalls "
      "better but increase audible delay."},
@@ -1750,17 +1743,6 @@ SettingHelpInfo SettingHelpFor(std::string_view title, const Row& row)
     return {"Dolphin setting", "Changes this Dolphin option. Keep the default value when "
                                "troubleshooting an unexpected game-specific problem."};
   return {"Setting", "Changes this launcher option."};
-}
-
-std::string_view SettingScope(std::string_view title, std::string_view context)
-{
-  if (title.starts_with("Game ") || title == "Patches, cheats & Riivolution" ||
-      title == "Cover settings")
-    return "Per-game setting";
-  if (!context.empty() &&
-      (title.starts_with("GameCube controller ") || title.starts_with("Wii Remote ")))
-    return "Per-game setting";
-  return "Global setting";
 }
 
 struct InputBinding
@@ -2225,6 +2207,7 @@ private:
                       edits);
   void InvalidateGameSettingCache(const Game& game) const;
   void ClearGameSettings(Game& game);
+  std::string RendererName(const Game* game) const;
   std::string PerGameBoolLabel(const Game& game, std::string_view section, std::string_view key,
                                bool global, bool inverted = false) const;
   void EditPerGameBool(Game& game, std::string_view title, std::string_view section,
@@ -2404,6 +2387,8 @@ void Launcher::FlushPendingSaves()
   {
     if (m_store.Save(std::string(CONFIG_PATH)))
       m_store_dirty = false;
+    else
+      Toast("This could not be saved. Is the SD card full?");
   }
 }
 
@@ -3958,8 +3943,11 @@ bool Launcher::PromptText(std::string_view header, std::string_view initial, std
     swkbdConfigSetSubText(&keyboard, subtext_owned.c_str());
   if (!guide.empty())
     swkbdConfigSetGuideText(&keyboard, guide_owned.c_str());
-  std::array<char, 1024> buffer{};
-  swkbdConfigSetStringLenMax(&keyboard, buffer.size() - 1);
+  // (a character takes up to three bytes, and swkbdShow ends the text behind a buffer it doesn't
+  // fit in)
+  constexpr u32 LONGEST = 1023;
+  std::vector<char> buffer(LONGEST * 3 + 1);
+  swkbdConfigSetStringLenMax(&keyboard, LONGEST);
   const Result result = swkbdShow(&keyboard, buffer.data(), buffer.size());
   swkbdClose(&keyboard);
   if (R_FAILED(result) || (!allow_empty && buffer[0] == '\0'))
@@ -5558,6 +5546,8 @@ void Launcher::RunRows(std::string_view title, std::string_view context,
                        std::function<bool(int)> resettable, std::function<void(int)> show_info)
 {
   const SettingsPage open(m_rail);
+  const bool per_game = m_rail && !m_rail->game.empty() && title != "Game Boy Advance link" &&
+                        title != "Skylanders portal";
   // (a reference into the map stays valid when the map grows)
   int& selection = m_row_positions[std::string(title) + '\n' + std::string(context)];
   std::vector<Row> rows;
@@ -5668,7 +5658,8 @@ void Launcher::RunRows(std::string_view title, std::string_view context,
         const SettingHelpInfo info = SettingHelpFor(title, row);
         ShowInfoCard(title, row.label, info.kind, info.description,
                      row.value == ">" ? std::string_view{} : std::string_view(row.value),
-                     SettingScope(title, context), row.localize_label, row.localize_value);
+                     per_game ? "Per-game setting" : "Global setting", row.localize_label,
+                     row.localize_value);
       }
       else if (input.kind == RowInput::Kind::Button && input.value == BUTTON_Y && can_reset(index))
       {
@@ -6639,24 +6630,37 @@ bool Launcher::SetGameSettings(const Game& game,
                                                                 std::optional<std::string>>>
                                    edits)
 {
-  const std::string path = GameIniPath(game);
-  if (path.empty())
-    return false;
-  if (!File::CreateFullPath(path))
-    return false;
-  Common::IniFile ini;
-  ini.Load(path);
-  for (const auto& [section, key, value] : edits)
-  {
-    if (value)
-      ini.GetOrCreateSection(section)->Set(std::string(key), *value);
-    else
-      ini.DeleteKey(section, key);
-  }
-  const bool saved = ini.Save(path);
-  if (saved)
+  const auto apply = [&](const std::string& path, bool only_reset) {
+    Common::IniFile ini;
+    ini.Load(path);
+    bool changed = false;
+    for (const auto& [section, key, value] : edits)
+    {
+      if (!value)
+      {
+        changed |= ini.DeleteKey(section, key);
+      }
+      else if (!only_reset)
+      {
+        ini.GetOrCreateSection(section)->Set(std::string(key), *value);
+        changed = true;
+      }
+    }
+    if (!changed)
+      return true;
     m_game_ini_cache.erase(path);
-  return saved;
+    // (a file without settings would still be shown as the game's own)
+    if (std::ranges::all_of(ini.GetSections(), [](const Common::IniFile::Section& section) {
+          return section.GetValues().empty() && !section.HasLines();
+        }))
+      return File::Delete(path);
+    return File::CreateFullPath(path) && ini.Save(path);
+  };
+  const std::string path = GameIniPath(game);
+  const std::string shared = SharedGameIniPath(game);
+  // A value that is reset can also come from the file that all copies of the game share.
+  return !path.empty() && apply(path, false) &&
+         (shared.empty() || shared == path || apply(shared, true));
 }
 
 void Launcher::InvalidateGameSettingCache(const Game& game) const
@@ -7709,17 +7713,14 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
     MakoSmaa,
   };
   std::vector<FgRow> visible_rows;
+  const bool installed = DolphinSwitch::FrameGeneration::IsDllInstalled();
+  const bool prepared = DolphinSwitch::FrameGeneration::AreDekoShadersPrepared();
 
   RunRows(
       per_game ? "Game frame generation" : "Frame Generation", game ? game->title : std::string{},
       [&] {
-        const bool installed = DolphinSwitch::FrameGeneration::IsDllInstalled();
-        const bool prepared = DolphinSwitch::FrameGeneration::AreDekoShadersPrepared();
-        const std::string backend = per_game && game ?
-                                        GetGameSetting(*game, "Core", "GFXBackend")
-                                            .value_or(Config::Get(Config::MAIN_GFX_BACKEND)) :
-                                        Config::Get(Config::MAIN_GFX_BACKEND);
-        const bool ready = installed || (backend == "Deko3D" && prepared);
+        const bool ready =
+            installed || (prepared && RendererName(per_game ? game : nullptr) == "Deko3D");
         const bool enabled = effective_enabled();
         const int mode = effective_mode();
         const int mult = effective_mult();
@@ -7824,6 +7825,8 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
         {
           const int selected =
               SelectChoice("Frame generation mode", MODE_LABELS, effective_mode(), delta);
+          if (selected == effective_mode())
+            break;
           if (per_game)
             SetGameSetting(*game, "Video_Settings", "LSFGMode", std::string(MODE_VALUES[selected]));
           else
@@ -7836,6 +7839,8 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
         case FgRow::Multiplier:
         {
           const int selected = SelectChoice("Multiplier", MULT_LABELS, effective_mult(), delta);
+          if (selected == effective_mult())
+            break;
           if (per_game)
             SetGameSetting(*game, "Video_Settings", "LSFGMultiplier",
                            std::string(MULT_STRINGS[selected]));
@@ -7850,6 +7855,8 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
         {
           const int selected =
               SelectChoice("Adaptive target", TARGET_LABELS, effective_target(), delta);
+          if (selected == effective_target())
+            break;
           if (per_game)
             SetGameSetting(*game, "Video_Settings", "LSFGTargetFps",
                            std::string(TARGET_STRINGS[selected]));
@@ -7864,6 +7871,8 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
         {
           const int selected =
               SelectChoice("Flow resolution", FLOW_LABELS, effective_flow(), delta);
+          if (selected == effective_flow())
+            break;
           if (per_game)
             SetGameSetting(*game, "Video_Settings", "LSFGFlowScale",
                            std::string(FLOW_VALUES[selected]));
@@ -7932,6 +7941,8 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
           const int selected =
               delta != 0 ? std::clamp(cur + delta, 0, static_cast<int>(SHARP_LABELS.size()) - 1) :
                            SelectChoice("MAKO Scaler sharpness", SHARP_LABELS, cur, delta);
+          if (selected == cur)
+            break;
           const int pct = selected * 5;
           if (per_game)
             SetGameSetting(*game, "Video_Settings", "MakoScalerSharpness", std::to_string(pct));
@@ -8057,6 +8068,13 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
     game->has_game_config = RegularFileExists(GameIniPath(*game));
 }
 
+// The renderer of a game, or the one of all games.
+std::string Launcher::RendererName(const Game* game) const
+{
+  return (game ? GetGameSetting(*game, "Core", "GFXBackend") : std::nullopt)
+      .value_or(Config::Get(Config::MAIN_GFX_BACKEND));
+}
+
 void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
 {
   struct AAChoice
@@ -8065,20 +8083,13 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
     bool ssaa;
     std::string label;
   };
+  const std::string renderer = RendererName(per_game ? game : nullptr);
+  const bool supports_hdr = renderer == "Vulkan";
   std::vector<AAChoice> aa_choices{{1, false, std::string(m_localization.Translate("None"))}};
-  const std::vector<u32>& aa_modes = g_backend_info.AAModes;
-  for (const u32 samples : aa_modes)
+  for (const bool ssaa : {false, true})
   {
-    if (samples > 1)
-      aa_choices.push_back({samples, false, std::to_string(samples) + "x MSAA"});
-  }
-  if (g_backend_info.bSupportsSSAA)
-  {
-    for (const u32 samples : aa_modes)
-    {
-      if (samples > 1)
-        aa_choices.push_back({samples, true, std::to_string(samples) + "x SSAA"});
-    }
+    for (u32 samples = 2; samples <= (renderer == "Deko3D" ? 4U : 8U); samples *= 2)
+      aa_choices.push_back({samples, ssaa, std::to_string(samples) + (ssaa ? "x SSAA" : "x MSAA")});
   }
 
   struct FilteringChoice
@@ -8275,12 +8286,12 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
             shader_iterator == post_shader_values.end() ?
                 shader :
                 post_shader_labels[shader_iterator - post_shader_values.begin()];
-        const auto local_display_gamma = get("GFX.ColorCorrection", "SDRDisplayGammaSRGB");
+        const auto local_display_gamma = get("Graphics.ColorCorrection", "SDRDisplayGammaSRGB");
         const bool display_srgb =
             parse_bool(local_display_gamma, Config::Get(Config::GFX_CC_SDR_DISPLAY_GAMMA_SRGB));
-        const bool correct_color = effective_bool("GFX.ColorCorrection", "CorrectColorSpace",
+        const bool correct_color = effective_bool("Graphics.ColorCorrection", "CorrectColorSpace",
                                                   Config::Get(Config::GFX_CC_CORRECT_COLOR_SPACE));
-        const bool correct_gamma = effective_bool("GFX.ColorCorrection", "CorrectGamma",
+        const bool correct_gamma = effective_bool("Graphics.ColorCorrection", "CorrectGamma",
                                                   Config::Get(Config::GFX_CC_CORRECT_GAMMA));
         const bool hdr_enabled = effective_bool("Video_Enhancements", "HDROutput",
                                                 Config::Get(Config::GFX_ENHANCE_HDR_OUTPUT));
@@ -8289,24 +8300,21 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
         const auto local_stereo = get("Video_Stereoscopy", "StereoMode");
         const int stereo_mode =
             std::clamp(local_stereo ? std::atoi(local_stereo->c_str()) : global_stereo, 0, 5);
-        const bool stereo_active = g_backend_info.bSupportsGeometryShaders && stereo_mode != 0;
+        const bool stereo_active = stereo_mode != 0;
         const bool full_resolution_available =
             stereo_active && (stereo_mode == static_cast<int>(StereoMode::SideBySide) ||
                               stereo_mode == static_cast<int>(StereoMode::TopAndBottom));
 
         std::vector<Row> rows{
-            {"Anti-aliasing", aa, aa_choices.size() > 1},
+            {"Anti-aliasing", aa},
             {"Texture filtering",
              fast_sampling ? std::string(FILTERING_CHOICES[filter_index].label) :
                              "Disabled by Manual Texture Sampling",
              fast_sampling},
-            {"Output resampling",
-             choice_label("Video_Enhancements", "OutputResampling", global_resampling,
-                          RESAMPLING_LABELS),
-             g_backend_info.bSupportsPostProcessing},
+            {"Output resampling", choice_label("Video_Enhancements", "OutputResampling",
+                                               global_resampling, RESAMPLING_LABELS)},
             {.label = "Post-processing effect",
              .value = shader_label.empty() ? std::string("Off") : shader_label,
-             .enabled = g_backend_info.bSupportsPostProcessing,
              .plain_value = true},
             {"Scaled EFB copy", bool_label("Video_Hacks", "EFBScaledCopy",
                                            Config::Get(Config::GFX_HACK_COPY_EFB_SCALED))},
@@ -8324,46 +8332,37 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
             {"Arbitrary mipmap detection",
              bool_label("Video_Enhancements", "ArbitraryMipmapDetection",
                         Config::Get(Config::GFX_ENHANCE_ARBITRARY_MIPMAP_DETECTION))},
-            {"Correct color space",
-             bool_label("GFX.ColorCorrection", "CorrectColorSpace",
-                        Config::Get(Config::GFX_CC_CORRECT_COLOR_SPACE)),
-             g_backend_info.bSupportsPostProcessing},
+            {"Correct color space", bool_label("Graphics.ColorCorrection", "CorrectColorSpace",
+                                               Config::Get(Config::GFX_CC_CORRECT_COLOR_SPACE))},
             {"Game color space",
-             choice_label("GFX.ColorCorrection", "GameColorSpace",
+             choice_label("Graphics.ColorCorrection", "GameColorSpace",
                           static_cast<int>(Config::Get(Config::GFX_CC_GAME_COLOR_SPACE)),
                           COLOR_SPACE_LABELS),
-             g_backend_info.bSupportsPostProcessing && correct_color},
-            {"Correct SDR gamma",
-             bool_label("GFX.ColorCorrection", "CorrectGamma",
-                        Config::Get(Config::GFX_CC_CORRECT_GAMMA)),
-             g_backend_info.bSupportsPostProcessing},
-            {"Game gamma",
-             float_label("GFX.ColorCorrection", "GameGamma", Config::Get(Config::GFX_CC_GAME_GAMMA),
-                         2),
-             g_backend_info.bSupportsPostProcessing},
-            {"Display gamma", std::string(display_srgb ? "sRGB" : "Custom"),
-             g_backend_info.bSupportsPostProcessing && correct_gamma},
+             correct_color},
+            {"Correct SDR gamma", bool_label("Graphics.ColorCorrection", "CorrectGamma",
+                                             Config::Get(Config::GFX_CC_CORRECT_GAMMA))},
+            {"Game gamma", float_label("Graphics.ColorCorrection", "GameGamma",
+                                       Config::Get(Config::GFX_CC_GAME_GAMMA), 2)},
+            {"Display gamma", std::string(display_srgb ? "sRGB" : "Custom"), correct_gamma},
             {"Custom display gamma",
-             float_label("GFX.ColorCorrection", "SDRDisplayCustomGamma",
+             float_label("Graphics.ColorCorrection", "SDRDisplayCustomGamma",
                          Config::Get(Config::GFX_CC_SDR_DISPLAY_CUSTOM_GAMMA), 2),
-             g_backend_info.bSupportsPostProcessing && correct_gamma && !display_srgb},
+             correct_gamma && !display_srgb},
         };
         rows.push_back({"HDR post-processing",
-                        g_backend_info.bSupportsHDROutput ?
-                            bool_label("Video_Enhancements", "HDROutput",
-                                       Config::Get(Config::GFX_ENHANCE_HDR_OUTPUT)) :
-                            "Unsupported by Switch Vulkan",
-                        g_backend_info.bSupportsHDROutput});
+                        supports_hdr ? bool_label("Video_Enhancements", "HDROutput",
+                                                  Config::Get(Config::GFX_ENHANCE_HDR_OUTPUT)) :
+                                       "Only with the Vulkan renderer",
+                        supports_hdr});
         rows.push_back({"HDR paper white",
-                        float_label("GFX.ColorCorrection", "HDRPaperWhiteNits",
+                        float_label("Graphics.ColorCorrection", "HDRPaperWhiteNits",
                                     Config::Get(Config::GFX_CC_HDR_PAPER_WHITE_NITS), 1) +
                             " nits",
-                        g_backend_info.bSupportsHDROutput && hdr_enabled});
+                        supports_hdr && hdr_enabled});
         rows.push_back(
             {.label = "Stereoscopic 3D mode",
              .value = choice_label("Video_Stereoscopy", "StereoMode", global_stereo,
                                    STEREO_MODE_LABELS),
-             .enabled = g_backend_info.bSupportsGeometryShaders,
              .plain_value = true});
         rows.push_back({"Stereoscopic depth",
                         float_label("Video_Stereoscopy", "StereoDepth",
@@ -8558,7 +8557,7 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
           const std::string_view key = color_space ? "CorrectColorSpace" : "CorrectGamma";
           const bool global = Config::Get(info);
           if (per_game)
-            EditPerGameBool(*game, key, "GFX.ColorCorrection", key, global, delta);
+            EditPerGameBool(*game, key, "Graphics.ColorCorrection", key, global, delta);
           else
           {
             Config::SetBase(info, !global);
@@ -8569,7 +8568,7 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
         {
           const int global =
               std::clamp(static_cast<int>(Config::Get(Config::GFX_CC_GAME_COLOR_SPACE)), 0, 2);
-          const auto local = get("GFX.ColorCorrection", "GameColorSpace");
+          const auto local = get("Graphics.ColorCorrection", "GameColorSpace");
           int selected = std::clamp(local ? std::atoi(local->c_str()) : global, 0, 2);
           std::vector<std::string> choices;
           for (const auto label : COLOR_SPACE_LABELS)
@@ -8583,7 +8582,7 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
           if (per_game && selected == previous)
             return false;
           if (per_game)
-            SetGameSetting(*game, "GFX.ColorCorrection", "GameColorSpace",
+            SetGameSetting(*game, "Graphics.ColorCorrection", "GameColorSpace",
                            std::to_string(selected));
           else
           {
@@ -8593,15 +8592,15 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
           }
         }
         else if (index == 14)
-          edit_float("Game gamma", "GFX.ColorCorrection", "GameGamma", Config::GFX_CC_GAME_GAMMA,
-                     Config::GFX_CC_GAME_GAMMA_MIN, Config::GFX_CC_GAME_GAMMA_MAX,
-                     GAME_GAMMA_PRESETS, 2, {}, delta);
+          edit_float("Game gamma", "Graphics.ColorCorrection", "GameGamma",
+                     Config::GFX_CC_GAME_GAMMA, Config::GFX_CC_GAME_GAMMA_MIN,
+                     Config::GFX_CC_GAME_GAMMA_MAX, GAME_GAMMA_PRESETS, 2, {}, delta);
         else if (index == 15)
         {
           const bool global = Config::Get(Config::GFX_CC_SDR_DISPLAY_GAMMA_SRGB);
           if (per_game)
-            EditPerGameBool(*game, "Display gamma", "GFX.ColorCorrection", "SDRDisplayGammaSRGB",
-                            global, delta, "sRGB", "Custom");
+            EditPerGameBool(*game, "Display gamma", "Graphics.ColorCorrection",
+                            "SDRDisplayGammaSRGB", global, delta, "sRGB", "Custom");
           else
           {
             Config::SetBase(Config::GFX_CC_SDR_DISPLAY_GAMMA_SRGB, !global);
@@ -8609,7 +8608,7 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
           }
         }
         else if (index == 16)
-          edit_float("Custom display gamma", "GFX.ColorCorrection", "SDRDisplayCustomGamma",
+          edit_float("Custom display gamma", "Graphics.ColorCorrection", "SDRDisplayCustomGamma",
                      Config::GFX_CC_SDR_DISPLAY_CUSTOM_GAMMA, Config::GFX_CC_DISPLAY_GAMMA_MIN,
                      Config::GFX_CC_DISPLAY_GAMMA_MAX, DISPLAY_GAMMA_PRESETS, 2, {}, delta);
         else if (index == 17)
@@ -8625,7 +8624,7 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
           }
         }
         else if (index == 18)
-          edit_float("HDR paper white", "GFX.ColorCorrection", "HDRPaperWhiteNits",
+          edit_float("HDR paper white", "Graphics.ColorCorrection", "HDRPaperWhiteNits",
                      Config::GFX_CC_HDR_PAPER_WHITE_NITS, Config::GFX_CC_HDR_PAPER_WHITE_NITS_MIN,
                      Config::GFX_CC_HDR_PAPER_WHITE_NITS_MAX, HDR_PAPER_WHITE_PRESETS, 0, " nits",
                      delta);
@@ -8700,13 +8699,13 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
           else
           {
             static constexpr std::array<std::string_view, 22> sections = {
-                "Video_Enhancements",  "Video_Enhancements",  "Video_Hacks",
-                "Video_Settings",      "Video_Settings",      "Video_Settings",
-                "Video_Enhancements",  "Video_Enhancements",  "Video_Enhancements",
-                "GFX.ColorCorrection", "GFX.ColorCorrection", "GFX.ColorCorrection",
-                "GFX.ColorCorrection", "GFX.ColorCorrection", "GFX.ColorCorrection",
-                "Video_Enhancements",  "GFX.ColorCorrection", "Video_Stereoscopy",
-                "Video_Stereoscopy",   "Video_Stereoscopy",   "Video_Stereoscopy",
+                "Video_Enhancements",       "Video_Enhancements",       "Video_Hacks",
+                "Video_Settings",           "Video_Settings",           "Video_Settings",
+                "Video_Enhancements",       "Video_Enhancements",       "Video_Enhancements",
+                "Graphics.ColorCorrection", "Graphics.ColorCorrection", "Graphics.ColorCorrection",
+                "Graphics.ColorCorrection", "Graphics.ColorCorrection", "Graphics.ColorCorrection",
+                "Video_Enhancements",       "Graphics.ColorCorrection", "Video_Stereoscopy",
+                "Video_Stereoscopy",        "Video_Stereoscopy",        "Video_Stereoscopy",
                 "Video_Stereoscopy"};
             static constexpr std::array<std::string_view, 22> keys = {"OutputResampling",
                                                                       "PostProcessingShader",
@@ -8859,16 +8858,19 @@ void Launcher::GraphicsHacksSettings(bool per_game, Game* game)
     const bool value = config_value(setting);
     return setting.inverted ? !value : value;
   };
+  // How many samples of a texture tell that it has changed: the fewer, the faster, but 0 are all.
+  const auto texture_accuracy = [&](int samples) {
+    return samples == 0   ? Tr("Safe (0)") :
+           samples == 512 ? Tr("Medium (512)") :
+           samples == 128 ? Tr("Fast (128)") :
+                            Tr("Custom") + " (" + std::to_string(samples) + ")";
+  };
   const auto accuracy_label = [&] {
     const auto local = get("Video_Settings", "SafeTextureCacheColorSamples");
     const int value = std::clamp(local ? std::atoi(local->c_str()) :
                                          Config::Get(Config::GFX_SAFE_TEXTURE_CACHE_COLOR_SAMPLES),
                                  0, 512);
-    std::string label = value == 0   ? "Safe (0)" :
-                        value == 128 ? "Default (128)" :
-                        value == 512 ? "Fast (512)" :
-                                       "Custom (" + std::to_string(value) + ")";
-    return label;
+    return texture_accuracy(value);
   };
 
   RunRows(
@@ -8894,17 +8896,16 @@ void Launcher::GraphicsHacksSettings(bool per_game, Game* game)
                               std::string(shown_value(setting) ? "On" : "Off"),
                           enabled});
         }
-        rows.push_back({"Texture cache accuracy", accuracy_label()});
+        rows.push_back(
+            {"Texture cache accuracy", accuracy_label(), true, false, true, true, false});
         for (int index = 5; index < static_cast<int>(SETTINGS.size()); ++index)
         {
           const HackSetting& setting = SETTINGS[index];
           bool enabled = true;
           if (index == 5)
-            enabled = g_backend_info.bSupportsGPUTextureDecoding && !arbitrary_mipmap;
+            enabled = RendererName(per_game ? game : nullptr) != "Deko3D" && !arbitrary_mipmap;
           else if (index == 8)
             enabled = !immediate_xfb && !vi_skip;
-          else if (index == 10)
-            enabled = g_backend_info.bSupportsBBox;
           std::string value;
           if (per_game)
           {
@@ -8932,28 +8933,15 @@ void Launcher::GraphicsHacksSettings(bool per_game, Game* game)
                                  0, 512);
           const int global =
               std::clamp(Config::Get(Config::GFX_SAFE_TEXTURE_CACHE_COLOR_SAMPLES), 0, 512);
-          std::vector<int> values{0, 128, 512};
-          if (!std::ranges::contains(values, value))
+          std::vector<int> values{0, 512, 128};
+          for (const int other : {value, global})
           {
-            values.push_back(value);
-            std::ranges::sort(values);
+            if (!std::ranges::contains(values, other))
+              values.push_back(other);
           }
-          if (!std::ranges::contains(values, global))
-          {
-            values.push_back(global);
-            std::ranges::sort(values);
-          }
-          const auto format = [&](int samples) {
-            return samples == 0   ? std::string{m_localization.Translate("Safe (0)")} :
-                   samples == 128 ? std::string{m_localization.Translate("Default (128)")} :
-                   samples == 512 ? std::string{m_localization.Translate("Fast (512)")} :
-                                    std::string(m_localization.Translate("Custom")) + " (" +
-                                        std::to_string(samples) + ")";
-          };
           std::vector<std::string> choices;
-          choices.reserve(values.size());
           for (const int samples : values)
-            choices.push_back(format(samples));
+            choices.push_back(texture_accuracy(samples));
           int selected = static_cast<int>(std::ranges::find(values, value) - values.begin());
           const int previous = selected;
           if (delta == 0)
@@ -9040,7 +9028,6 @@ void Launcher::AudioSettings(bool per_game, Game* game)
 {
   static constexpr std::array<int, 11> VOLUME_PRESETS = {0,  10, 20, 30, 40, 50,
                                                          60, 70, 80, 90, 100};
-  static constexpr std::array<int, 10> LATENCY_PRESETS = {0, 10, 20, 30, 40, 60, 80, 100, 150, 200};
   static constexpr std::array<int, 13> BUFFER_PRESETS = {16,  24,  32,  48,  64,  80, 96,
                                                          128, 160, 192, 256, 384, 512};
   const auto get = [&](std::string_view section, std::string_view key) {
@@ -9115,9 +9102,6 @@ void Launcher::AudioSettings(bool per_game, Game* game)
             {"DSP emulation", bool_label("Core", "DSPHLE", Config::Get(Config::MAIN_DSP_HLE),
                                          "HLE (recommended)", "LLE")});
         rows.push_back(
-            {"Audio latency",
-             int_label("Core", "AudioLatency", Config::Get(Config::MAIN_AUDIO_LATENCY), " ms")});
-        rows.push_back(
             {"Audio buffer size", int_label("Core", "AudioBufferSize",
                                             Config::Get(Config::MAIN_AUDIO_BUFFER_SIZE), " ms")});
         rows.push_back({"Fill audio gaps",
@@ -9149,9 +9133,6 @@ void Launcher::AudioSettings(bool per_game, Game* game)
           }
         }
         else if (index == 2)
-          edit_integer("Audio latency", "Core", "AudioLatency", Config::MAIN_AUDIO_LATENCY,
-                       LATENCY_PRESETS, " ms", delta);
-        else if (index == 3)
           edit_integer("Audio buffer size", "Core", "AudioBufferSize",
                        Config::MAIN_AUDIO_BUFFER_SIZE, BUFFER_PRESETS, " ms", delta);
         else
@@ -9162,7 +9143,7 @@ void Launcher::AudioSettings(bool per_game, Game* game)
           const std::array<const Config::Info<bool>*, 3> infos = {
               &Config::MAIN_AUDIO_FILL_GAPS, &Config::MAIN_AUDIO_PRESERVE_PITCH,
               &Config::MAIN_AUDIO_MUTE_ON_DISABLED_SPEED_LIMIT};
-          const int boolean_index = index - 4;
+          const int boolean_index = index - 3;
           const bool global = Config::Get(*infos[boolean_index]);
           if (per_game)
           {
@@ -9180,11 +9161,10 @@ void Launcher::AudioSettings(bool per_game, Game* game)
         return false;
       },
       [&](int index) {
-        static constexpr std::array<std::string_view, 7> sections = {"DSP",  "Core", "Core", "Core",
+        static constexpr std::array<std::string_view, 6> sections = {"DSP",  "Core", "Core",
                                                                      "Core", "Core", "DSP"};
-        static constexpr std::array<std::string_view, 7> keys = {"Volume",
+        static constexpr std::array<std::string_view, 6> keys = {"Volume",
                                                                  "DSPHLE",
-                                                                 "AudioLatency",
                                                                  "AudioBufferSize",
                                                                  "AudioFillGaps",
                                                                  "AudioPreservePitch",
@@ -9205,18 +9185,15 @@ void Launcher::AudioSettings(bool per_game, Game* game)
           ResetConfigSetting(Config::MAIN_DSP_HLE);
           break;
         case 2:
-          ResetConfigSetting(Config::MAIN_AUDIO_LATENCY);
-          break;
-        case 3:
           ResetConfigSetting(Config::MAIN_AUDIO_BUFFER_SIZE);
           break;
-        case 4:
+        case 3:
           ResetConfigSetting(Config::MAIN_AUDIO_FILL_GAPS);
           break;
-        case 5:
+        case 4:
           ResetConfigSetting(Config::MAIN_AUDIO_PRESERVE_PITCH);
           break;
-        case 6:
+        case 5:
           ResetConfigSetting(Config::MAIN_AUDIO_MUTE_ON_DISABLED_SPEED_LIMIT);
           break;
         }
@@ -9234,8 +9211,7 @@ void Launcher::ChooseDefaultIso(Game* game)
       (game ? GetGameSetting(*game, "Core", "DefaultISO") : std::nullopt)
           .value_or(Config::Get(Config::MAIN_DEFAULT_ISO));
   std::string path;
-  const int choice =
-      Dropdown("Default ISO", {"None", "Choose a disc image"}, configured.empty() ? 0 : 1);
+  const int choice = Dropdown("Default ISO", {"None", "Choose a disc image"}, -1);
   if (choice < 0 || (choice == 0 && configured.empty()))
     return;
   if (choice == 1)
@@ -11608,7 +11584,9 @@ void Launcher::ControllerSettings(bool per_game, Game* game)
           {
             const int source =
                 SelectChoice("Wii pointer", WII_POINTER_SOURCES, wii_pointer_source(), delta);
-            if (source >= 0 && per_game)
+            if (source == wii_pointer_source())
+              return false;
+            if (per_game)
             {
 #ifdef __SWITCH2__
               SetGameSettings(*game,
@@ -11619,7 +11597,7 @@ void Launcher::ControllerSettings(bool per_game, Game* game)
                              source == 1 ? "True" : "False");
 #endif
             }
-            else if (source >= 0)
+            else
             {
               Config::SetBase(Config::MAIN_SWITCH_TOUCHSCREEN_POINTER, source == 1);
 #ifdef __SWITCH2__
@@ -12294,7 +12272,7 @@ void Launcher::InstalledContentManager()
           std::vector<std::string> labels;
           for (std::size_t i = system_menu.empty() ? 1 : 0; i < regions.size(); ++i)
             labels.emplace_back(regions[i].first);
-          const int choice = Dropdown("Console region", labels, 0);
+          const int choice = Dropdown("Console region", labels, -1);
           if (choice < 0)
             return false;
           const std::string region{regions[choice + (system_menu.empty() ? 1 : 0)].second};
