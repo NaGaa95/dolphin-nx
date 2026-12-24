@@ -1121,7 +1121,6 @@ struct CoverDecodeJob
   int width = 0;  // at most
   int height = 0;
   std::uint64_t request = 0;
-  std::uint64_t epoch = 0;
 };
 
 struct CoverDecodeResult
@@ -1699,7 +1698,8 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
      "Enables SDL launcher navigation, confirmation and back sound effects."},
 #ifdef __SWITCH2__
     {"Joy-Con mouse", "Launcher input",
-     "Lets a Joy-Con set down on a surface move a cursor in the launcher (Switch 2). Turn it off to "
+     "Lets a Joy-Con set down on a surface move a cursor in the launcher (Switch 2). Turn it off "
+     "to "
      "keep the Joy-Con's shoulder buttons for the launcher only."},
 #endif
     {"SteamGridDB API key", "Artwork service",
@@ -1710,9 +1710,7 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
     {"Import cover from file", "Local artwork",
      "Imports a PNG, JPEG, WebP or BMP image from SD, USB or SMB storage and stores it as this "
      "game's custom cover."},
-    {"Remove custom cover", "Artwork management",
-     "Deletes this game's custom cover. Dolphin falls back to embedded game artwork when "
-     "available."},
+    {"Remove custom cover", "Artwork management", "Deletes this game's custom cover."},
 };
 
 SettingHelpInfo SettingHelpFor(std::string_view title, const Row& row)
@@ -1751,11 +1749,6 @@ struct InputBinding
   std::string key;
   std::string default_expression;
 };
-
-void UsbStatusWake(void*)
-{
-  WakeUi();
-}
 
 enum class TouchKind
 {
@@ -2185,7 +2178,8 @@ private:
   void RunTransfer(FileCopy* copy, const std::function<void()>& work);
   void RunBusyTask(std::string_view title, std::string_view detail,
                    const std::function<void()>& task, std::atomic_bool* cancel = nullptr,
-                   const std::atomic<float>* progress = nullptr);
+                   const std::atomic<float>* progress = nullptr,
+                   const std::function<std::string()>& status = {});
   void ExecutePaste(const std::string& folder);
   bool RenamePath(const std::string& path);
   void FileActions(const std::string& path);
@@ -2304,7 +2298,6 @@ private:
   std::thread m_cover_decode_thread;
   bool m_cover_decode_started = false;
   bool m_cover_decode_stop = false;
-  std::uint64_t m_cover_decode_epoch = 1;
   std::uint64_t m_cover_request_serial = 0;
   std::uint64_t m_usb_generation = 0;
   Uint32 m_usb_refresh_at = 0;
@@ -2523,7 +2516,10 @@ bool Launcher::Initialize(bool applet_installer)
     m_cover_download_ready = CoverDownload::Initialize();
   }
   if (!applet_installer)
-    Storage::SetUsbStatusCallback(UsbStatusWake);
+  {
+    Storage::SetUsbStatusCallback(WakeUi);
+    Updater::SetWakeCallback(WakeUi);
+  }
   return true;
 }
 
@@ -5767,7 +5763,7 @@ void Launcher::CoverDecodeThread()
     bool publish = false;
     {
       std::lock_guard lock(m_cover_decode_mutex);
-      if (!m_cover_decode_stop && job.epoch == m_cover_decode_epoch)
+      if (!m_cover_decode_stop)
       {
         m_cover_decode_ready.emplace_back(std::move(result));
         publish = true;
@@ -5811,7 +5807,6 @@ void Launcher::CancelQueuedCoverDecodes()
 {
   {
     std::lock_guard lock(m_cover_decode_mutex);
-    ++m_cover_decode_epoch;
     m_cover_decode_jobs.clear();
     m_cover_decode_ready.clear();
   }
@@ -5869,7 +5864,6 @@ void Launcher::QueueCoverDecode(Game* game, bool priority, bool background)
   bool did_drop = false;
   {
     std::lock_guard lock(m_cover_decode_mutex);
-    job.epoch = m_cover_decode_epoch;
     if (m_cover_decode_jobs.size() >= COVER_JOB_LIMIT)
     {
       dropped = std::move(m_cover_decode_jobs.back());
@@ -6046,16 +6040,9 @@ void Launcher::InstallBackground(Game* game, SDL_Texture* texture)
     if (!victim || candidate.background_use < victim->background_use)
       victim = &candidate;
   }
+  // (a victim: the three that are shown don't fill the cache)
   if (resident >= BACKGROUND_CACHE_LIMIT)
-  {
-    if (!victim)
-    {
-      SDL_DestroyTexture(texture);
-      game->background_attempted = false;
-      return;
-    }
     ReloadBackground(victim);
-  }
   game->background = texture;
   game->background_use = ++m_cover_use;
 }
@@ -13118,14 +13105,13 @@ bool Launcher::ChooseForwarderIcon(Game* game, std::string* output_path)
     RunBusyTask(
         "Fetching icons from SteamGridDB", game->title,
         [&] {
-          CoverDownload::RequestOptions options{&cancel};
           std::vector<CoverDownload::GameResult> games;
-          if (CoverDownload::SearchGames(api_key, game->title, &games, &options) ==
+          if (CoverDownload::SearchGames(api_key, game->title, &games, &cancel) ==
                   CoverDownload::Result::Ok &&
               !games.empty())
           {
             std::vector<CoverDownload::Artwork> icons;
-            if (CoverDownload::FetchIcons(api_key, games.front().id, &icons, &options) ==
+            if (CoverDownload::FetchIcons(api_key, games.front().id, &icons, &cancel) ==
                 CoverDownload::Result::Ok)
             {
               for (std::size_t index = 0;
@@ -13134,7 +13120,7 @@ bool Launcher::ChooseForwarderIcon(Game* game, std::string* output_path)
               {
                 const std::string path =
                     JoinPath(temporary_directory, "gicon_" + std::to_string(index) + ".png");
-                if (CoverDownload::DownloadImage(icons[index].url, path, &options) ==
+                if (CoverDownload::DownloadImage(icons[index].url, path, &cancel) ==
                     CoverDownload::Result::Ok)
                   paths.push_back(path);
               }
@@ -13417,6 +13403,13 @@ std::string Launcher::InstalledReleaseTag() const
   return Updater::IsNewer(stored, built) ? stored : built;
 }
 
+int UpdatePercent(const Updater::Snapshot& snapshot)
+{
+  const std::uint64_t total = snapshot.release.asset_size;
+  return total ? static_cast<int>(std::min<std::uint64_t>(100, snapshot.downloaded * 100 / total)) :
+                 0;
+}
+
 std::string Launcher::UpdateStatusText() const
 {
   const Updater::Snapshot snapshot = Updater::GetSnapshot();
@@ -13429,13 +13422,7 @@ std::string Launcher::UpdateStatusText() const
   case Updater::State::UpToDate:
     return std::string(m_localization.Translate("Up to date"));
   case Updater::State::Downloading:
-  {
-    const std::uint64_t total = snapshot.total ? snapshot.total : snapshot.release.asset_size;
-    const std::uint64_t percent =
-        total ? std::min<std::uint64_t>(100, snapshot.downloaded * 100 / total) : 0;
-    return std::string(m_localization.Translate("Downloading")) + " " + std::to_string(percent) +
-           "%";
-  }
+    return Tr("Downloading") + " " + std::to_string(UpdatePercent(snapshot)) + "%";
   case Updater::State::ReadyToInstall:
     return std::string(m_localization.Translate("Ready to install"));
   case Updater::State::Installing:
@@ -13476,8 +13463,8 @@ void Launcher::UpdateScreen()
     return;
   }
 
-  Updater::Snapshot initial = Updater::GetSnapshot();
-  if (initial.state == Updater::State::Idle || initial.state == Updater::State::UpToDate)
+  if (const Updater::State before = Updater::GetSnapshot().state;
+      before == Updater::State::Idle || before == Updater::State::UpToDate)
     Updater::StartCheck(InstalledReleaseTag());
 
   const SettingsPage open(m_rail);
@@ -13489,14 +13476,20 @@ void Launcher::UpdateScreen()
   const float line_height = ui::LineHeight(NOTES_SIZE);
   int scroll = 0;
   bool cancel_requested = false;
+  std::optional<StayAwake> awake;
   while (BeginFrame())
   {
     Updater::Snapshot snapshot = Updater::GetSnapshot();
     const bool downloading = snapshot.state == Updater::State::Downloading;
+    if (!downloading)
+      awake.reset();
+    else if (!awake)
+      awake.emplace();
     const int visible_lines =
         static_cast<int>((panel.y + panel.h - (downloading ? 84 : 24) - body_y) / line_height);
     const std::vector<std::string> lines =
-        ui::Wrap(snapshot.release.notes.empty() ? Tr("No release notes were provided.") :
+        ui::Wrap(snapshot.release.tag.empty()   ? "" :
+                 snapshot.release.notes.empty() ? Tr("No release notes were provided.") :
                                                   CleanReleaseNotes(snapshot.release.notes),
                  body_width - 20, NOTES_SIZE);
     const int max_scroll = std::max(0, static_cast<int>(lines.size()) - visible_lines);
@@ -13572,9 +13565,9 @@ void Launcher::UpdateScreen()
       status = Tr("You are up to date");
       break;
     case Updater::State::Downloading:
-      status = cancel_requested ? std::string(m_localization.Translate("Cancelling download...")) :
-                                  std::string(m_localization.Translate("Downloading")) + " " +
-                                      snapshot.release.asset_name;
+      status = cancel_requested      ? Tr("Cancelling download...") :
+               snapshot.reconnecting ? Tr("Connection lost. Trying again...") :
+                                       Tr("Downloading") + " " + snapshot.release.asset_name;
       break;
     case Updater::State::ReadyToInstall:
       status = m_localization.Translate("Download verified - ready to install and exit Dolphin");
@@ -13589,8 +13582,7 @@ void Launcher::UpdateScreen()
       status = m_localization.Translate("Update cancelled");
       break;
     case Updater::State::Error:
-      status = snapshot.error.empty() ? std::string(m_localization.Translate("Update failed")) :
-                                        snapshot.error;
+      status = Tr(snapshot.error);
       break;
     }
     ui::Line({body_x, panel.y + 20, body_width, 40}, status, 21,
@@ -13606,16 +13598,12 @@ void Launcher::UpdateScreen()
     ButtonHints hints;
     if (snapshot.state == Updater::State::Downloading)
     {
-      const std::uint64_t total = snapshot.total ? snapshot.total : snapshot.release.asset_size;
-      const int percent =
-          total ?
-              static_cast<int>(std::min<std::uint64_t>(100, snapshot.downloaded * 100 / total)) :
-              0;
+      const std::uint64_t total = snapshot.release.asset_size;
       const float bar_y = panel.y + panel.h - 34;
       ui::Progress({body_x, bar_y, body_width, 12},
                    total ? static_cast<double>(snapshot.downloaded) / total : 0.0);
       char progress[96];
-      std::snprintf(progress, sizeof(progress), "%d%%  -  %.1f / %.1f MiB", percent,
+      std::snprintf(progress, sizeof(progress), "%d%%  -  %.1f / %.1f MiB", UpdatePercent(snapshot),
                     snapshot.downloaded / (1024.0 * 1024.0), total / (1024.0 * 1024.0));
       ui::Line({body_x, bar_y - 36, body_width, 28}, progress, 18, ui::SOFT, 0);
       hints = {{"B", "Cancel"}};
@@ -14498,9 +14486,12 @@ void Launcher::RunTransfer(FileCopy* copy, const std::function<void()>& work)
   worker.join();
 }
 
+// Runs a task on a thread of its own, behind its title and what it is at.
+
 void Launcher::RunBusyTask(std::string_view title, std::string_view detail,
                            const std::function<void()>& task, std::atomic_bool* cancel,
-                           const std::atomic<float>* progress)
+                           const std::atomic<float>* progress,
+                           const std::function<std::string()>& status)
 {
   std::atomic<bool> complete{false};
   const std::string owned_title{title};
@@ -14539,7 +14530,7 @@ void Launcher::RunBusyTask(std::string_view title, std::string_view detail,
           cancel->store(true, std::memory_order_release);
       }
       const bool cancelled = cancel && cancel->load(std::memory_order_acquire);
-      std::string shown_detail = Tr(owned_detail);
+      std::string shown_detail = status ? status() : Tr(owned_detail);
       if (shown_detail.empty())
         shown_detail = Tr("Working") + std::string((SDL_GetTicks() / 220) % 4, '.');
       DrawStatus(Tr(owned_title), shown_detail,
@@ -15038,11 +15029,16 @@ void Launcher::DownloadCovers()
     long id = 0;
     bool cover = false, background = false, background_missing = false;
   };
+  std::unordered_set<std::string> present;
+  std::vector<FolderEntry> files;
+  ListFolder(std::string(COVER_DIRECTORY), files);
+  for (const FolderEntry& file : files)
+    present.insert(std::string(COVER_DIRECTORY) + "/" + file.name);
   std::vector<ArtworkJob> pending;
   for (const Game& game : m_games)
   {
-    const bool cover = !RegularFileExists(CoverPath(game));
-    const bool background = !RegularFileExists(BackgroundPath(game)) &&
+    const bool cover = !present.contains(CoverPath(game));
+    const bool background = !present.contains(BackgroundPath(game)) &&
                             !m_store.GetBool(ArtworkKey(game, "BackgroundMissing"), false);
     if (cover || background)
       pending.push_back({game.key, game.title, cover ? CoverPath(game) : std::string{},
@@ -15057,32 +15053,30 @@ void Launcher::DownloadCovers()
   std::atomic_bool cancel{false};
   int updated = 0, failed_count = 0;
   std::vector<ArtworkResult> saved_results;
+  std::atomic_size_t current{0};
+  CoverDownload::Result result = CoverDownload::Result::Ok;
+  const auto unusable = [&result] {
+    return result == CoverDownload::Result::NoKey || result == CoverDownload::Result::NetworkError;
+  };
   RunBusyTask(
-      "Downloading artwork",
-      std::to_string(pending.size()) + " " + std::string(m_localization.Translate("games queued")),
+      "Downloading artwork", {},
       [&] {
-        CoverDownload::RequestOptions options{&cancel};
-        for (const ArtworkJob& job : pending)
+        for (std::size_t index = 0; index < pending.size() && !cancel && !unusable(); ++index)
         {
-          if (cancel.load(std::memory_order_acquire))
-            break;
+          const ArtworkJob& job = pending[index];
+          current = index;
           ArtworkResult saved{job.key, job.id};
-          CoverDownload::Result result = CoverDownload::Result::Ok;
+          result = CoverDownload::Result::Ok;
           if (saved.id <= 0 && !job.cover.empty())
           {
-            CoverDownload::CoverSelection selection;
-            result = CoverDownload::DownloadBestCover(api_key, job.title, job.cover, &selection,
-                                                      &options);
-            if (result == CoverDownload::Result::Ok)
-            {
-              saved.id = selection.game_id;
-              saved.cover = true;
-            }
+            result =
+                CoverDownload::DownloadBestCover(api_key, job.title, job.cover, &saved.id, &cancel);
+            saved.cover = result == CoverDownload::Result::Ok;
           }
           else if (saved.id <= 0)
           {
             std::vector<CoverDownload::GameResult> matches;
-            result = CoverDownload::SearchGames(api_key, job.title, &matches, &options);
+            result = CoverDownload::SearchGames(api_key, job.title, &matches, &cancel);
             if (result == CoverDownload::Result::Ok)
               saved.id = matches.front().id;
           }
@@ -15096,9 +15090,9 @@ void Launcher::DownloadCovers()
           if (!job.cover.empty() && !saved.cover)
           {
             std::vector<CoverDownload::Artwork> artworks;
-            result = CoverDownload::FetchArtwork(api_key, saved.id, &artworks, &options);
+            result = CoverDownload::FetchArtwork(api_key, saved.id, &artworks, &cancel);
             if (result == CoverDownload::Result::Ok)
-              result = CoverDownload::DownloadImage(artworks.front().url, job.cover, &options);
+              result = CoverDownload::DownloadImage(artworks.front().url, job.cover, &cancel);
             saved.cover = result == CoverDownload::Result::Ok;
             failed =
                 result != CoverDownload::Result::Ok && result != CoverDownload::Result::Cancelled;
@@ -15106,9 +15100,9 @@ void Launcher::DownloadCovers()
           if (!job.background.empty() && !cancel.load(std::memory_order_acquire))
           {
             std::vector<CoverDownload::Artwork> artworks;
-            result = CoverDownload::FetchBackgrounds(api_key, saved.id, &artworks, &options);
+            result = CoverDownload::FetchBackgrounds(api_key, saved.id, &artworks, &cancel);
             if (result == CoverDownload::Result::Ok)
-              result = CoverDownload::DownloadImage(artworks.front().url, job.background, &options);
+              result = CoverDownload::DownloadImage(artworks.front().url, job.background, &cancel);
             saved.background = result == CoverDownload::Result::Ok;
             saved.background_missing = result == CoverDownload::Result::NotFound;
             failed |= result != CoverDownload::Result::Ok &&
@@ -15122,7 +15116,11 @@ void Launcher::DownloadCovers()
           saved_results.emplace_back(std::move(saved));
         }
       },
-      &cancel);
+      &cancel, nullptr,
+      [&] {
+        return std::to_string(current + 1) + " / " + std::to_string(pending.size()) + "  -  " +
+               pending[current].title;
+      });
   for (const ArtworkResult& saved : saved_results)
     if (Game* game = FindGameByKey(saved.key))
     {
@@ -15136,8 +15134,13 @@ void Launcher::DownloadCovers()
     }
   MarkStoreDirty();
   FlushPendingSaves();
-  // A translation is used as the format only with the same conversions (the catalogs, the SD card's
-  // i18n JSON among them, are not checked).
+  if (unusable())
+  {
+    RenderMessage("Artwork search failed",
+                  std::array<std::string, 1>{CoverDownload::ResultMessage(result)}, true);
+    return;
+  }
+  // A translation is the format only if it has the same conversions: the SD card's aren't checked.
   static constexpr const char* ARTWORK_FORMAT = "Artwork: %d updated, %d failed%s";
   std::string format(m_localization.Translate(ARTWORK_FORMAT));
   std::string conversions;
@@ -15300,10 +15303,9 @@ int Launcher::ChooseCoverArtwork(const std::vector<CoverDownload::Artwork>& artw
     const std::string& url = shown.thumbnail_url.empty() ? shown.url : shown.thumbnail_url;
     std::atomic_bool cancel{false};
     CoverDownload::Result result = CoverDownload::Result::Error;
-    CoverDownload::RequestOptions options{&cancel};
     RunBusyTask(
         "Loading preview...", game_name,
-        [&] { result = CoverDownload::DownloadImage(url, temporary, &options); }, &cancel);
+        [&] { result = CoverDownload::DownloadImage(url, temporary, &cancel); }, &cancel);
     if (result == CoverDownload::Result::Ok)
       preview = LoadFittedTexture(temporary, preview_panel.w - 40, preview_panel.h - 40);
     preview_failed = preview == nullptr;
@@ -15373,10 +15375,9 @@ void Launcher::DownloadCover(Game* game)
     std::vector<CoverDownload::GameResult> matches;
     std::atomic_bool cancel{false};
     CoverDownload::Result result = CoverDownload::Result::Error;
-    CoverDownload::RequestOptions options{&cancel};
     RunBusyTask(
         "Searching SteamGridDB", query,
-        [&] { result = CoverDownload::SearchGames(api_key, query, &matches, &options); }, &cancel);
+        [&] { result = CoverDownload::SearchGames(api_key, query, &matches, &cancel); }, &cancel);
     if (result == CoverDownload::Result::Cancelled)
       return;
     if (result == CoverDownload::Result::NoKey)
@@ -15422,12 +15423,11 @@ void Launcher::DownloadCover(Game* game)
   std::vector<CoverDownload::Artwork> artwork;
   std::atomic_bool artwork_cancel{false};
   CoverDownload::Result artwork_result = CoverDownload::Result::Error;
-  CoverDownload::RequestOptions artwork_options{&artwork_cancel};
   RunBusyTask(
       "Loading available artwork", selected_game.name,
       [&] {
         artwork_result =
-            CoverDownload::FetchArtwork(api_key, selected_game.id, &artwork, &artwork_options);
+            CoverDownload::FetchArtwork(api_key, selected_game.id, &artwork, &artwork_cancel);
       },
       &artwork_cancel);
   if (artwork_result == CoverDownload::Result::Cancelled)
@@ -15443,12 +15443,11 @@ void Launcher::DownloadCover(Game* game)
     return;
   std::atomic_bool download_cancel{false};
   CoverDownload::Result download = CoverDownload::Result::Error;
-  CoverDownload::RequestOptions download_options{&download_cancel};
   RunBusyTask(
       "Downloading selected cover", selected_game.name,
       [&] {
         download = CoverDownload::DownloadImage(artwork[artwork_index].url, CoverPath(*game),
-                                                &download_options);
+                                                &download_cancel);
       },
       &download_cancel);
   if (download == CoverDownload::Result::Cancelled)
@@ -15465,13 +15464,12 @@ void Launcher::DownloadCover(Game* game)
   MarkStoreDirty();
   std::vector<CoverDownload::Artwork> backgrounds;
   std::atomic_bool background_cancel{false};
-  CoverDownload::RequestOptions background_options{&background_cancel};
   CoverDownload::Result background_result = CoverDownload::Result::Error;
   RunBusyTask(
       "Loading background artwork", selected_game.name,
       [&] {
         background_result = CoverDownload::FetchBackgrounds(api_key, selected_game.id, &backgrounds,
-                                                            &background_options);
+                                                            &background_cancel);
       },
       &background_cancel);
   if (background_result == CoverDownload::Result::Cancelled)
@@ -15495,8 +15493,8 @@ void Launcher::DownloadCover(Game* game)
   RunBusyTask(
       "Downloading selected background", selected_game.name,
       [&] {
-        background_result = CoverDownload::DownloadImage(
-            backgrounds[background_index].url, BackgroundPath(*game), &background_options);
+        background_result = CoverDownload::DownloadImage(backgrounds[background_index].url,
+                                                         BackgroundPath(*game), &background_cancel);
       },
       &background_cancel);
   if (background_result == CoverDownload::Result::Cancelled)
@@ -15513,9 +15511,6 @@ void Launcher::DownloadCover(Game* game)
 
 void Launcher::ImportCoverFromFile(Game* game)
 {
-  if (!game)
-    return;
-
   static constexpr std::array<std::string_view, 5> IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg",
                                                                        ".webp", ".bmp"};
   const std::string selected = FileBrowser(ParentPath(game->path), false, true, false,
@@ -15525,157 +15520,30 @@ void Launcher::ImportCoverFromFile(Game* game)
 
   const std::string destination = CoverPath(*game);
   const std::string temporary = destination + ".tmp";
-  const std::string backup = destination + ".old";
-  std::atomic_bool cancel{false};
-  bool imported = false;
-  std::string reason;
-  std::string detail;
-  RunBusyTask(
-      "Importing local cover", FileName(selected),
-      [&] {
-        const auto fail = [&](std::string_view message, std::string_view technical = {}) {
-          reason = std::string(message);
-          detail = std::string(technical);
-          std::remove(temporary.c_str());
-        };
-        const auto was_cancelled = [&] {
-          if (!cancel.load(std::memory_order_acquire))
-            return false;
-          std::remove(temporary.c_str());
-          return true;
-        };
-
-        if (was_cancelled())
-          return;
-        struct stat source_info{};
-        constexpr std::uint64_t MAXIMUM_FILE_SIZE = 32ULL * 1024 * 1024;
-        if (::stat(selected.c_str(), &source_info) != 0)
-        {
-          fail("The selected cover file is unavailable.", std::strerror(errno));
-          return;
-        }
-        if (!S_ISREG(source_info.st_mode))
-        {
-          fail("The selected cover file is unavailable.");
-          return;
-        }
-        if (source_info.st_size < 1 ||
-            static_cast<std::uint64_t>(source_info.st_size) > MAXIMUM_FILE_SIZE)
-        {
-          fail("The selected cover file is too large.");
-          return;
-        }
-        if (!RecoverAtomicFile(destination))
-        {
-          fail("Dolphin could not prepare the cover file safely.", std::strerror(errno));
-          return;
-        }
-
-        using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)>;
-        Surface source{IMG_Load(selected.c_str()), SDL_FreeSurface};
-        if (!source)
-        {
-          fail("The selected file is not a supported image.", IMG_GetError());
-          return;
-        }
-        constexpr std::uint64_t MAXIMUM_PIXELS = 16ULL * 1024 * 1024;
-        if (source->w <= 0 || source->h <= 0 || source->w > 8192 || source->h > 8192 ||
-            static_cast<std::uint64_t>(source->w) * static_cast<std::uint64_t>(source->h) >
-                MAXIMUM_PIXELS)
-        {
-          fail("The selected image dimensions are too large.");
-          return;
-        }
-        if (was_cancelled())
-          return;
-
-        Surface converted{SDL_ConvertSurfaceFormat(source.get(), SDL_PIXELFORMAT_RGBA32, 0),
-                          SDL_FreeSurface};
-        source.reset();
-        if (!converted)
-        {
-          fail("Dolphin could not convert the selected image to PNG.", SDL_GetError());
-          return;
-        }
-        if (was_cancelled())
-          return;
-        if (IMG_SavePNG(converted.get(), temporary.c_str()) != 0)
-        {
-          fail("Dolphin could not convert the selected image to PNG.", IMG_GetError());
-          return;
-        }
-        converted.reset();
-        if (was_cancelled())
-          return;
-
-        // Open the new PNG again before replacing the cover: a truncated or unsupported file leaves
-        // the old one in place.
-        Surface verification{IMG_Load(temporary.c_str()), SDL_FreeSurface};
-        if (!verification || verification->w <= 0 || verification->h <= 0)
-        {
-          fail("Dolphin could not verify the converted cover.", IMG_GetError());
-          return;
-        }
-        verification.reset();
-        FILE* saved_file = std::fopen(temporary.c_str(), "rb+");
-        if (!saved_file)
-        {
-          fail("Dolphin could not save the converted cover.", std::strerror(errno));
-          return;
-        }
-        const bool synced = ::fsync(::fileno(saved_file)) == 0;
-        const bool closed = std::fclose(saved_file) == 0;
-        if (!synced || !closed)
-        {
-          fail("Dolphin could not save the converted cover.", std::strerror(errno));
-          return;
-        }
-        if (was_cancelled())
-          return;
-
-        const bool had_current = RegularFileExists(destination);
-        if (had_current && std::rename(destination.c_str(), backup.c_str()) != 0)
-        {
-          fail("Dolphin could not replace the current cover safely.", std::strerror(errno));
-          return;
-        }
-        if (std::rename(temporary.c_str(), destination.c_str()) != 0)
-        {
-          const int saved_errno = errno;
-          if (had_current)
-            std::rename(backup.c_str(), destination.c_str());
-          fsdevCommitDevice("sdmc");
-          fail("Dolphin could not replace the current cover safely.", std::strerror(saved_errno));
-          return;
-        }
-        fsdevCommitDevice("sdmc");
-        if (had_current && std::remove(backup.c_str()) == 0)
-          fsdevCommitDevice("sdmc");
-        imported = true;
-      },
-      &cancel);
-
-  if (imported)
+  std::string error;
+  RunBusyTask("Importing local cover", FileName(selected), [&] {
+    SDL_Surface* const picture = ui::LoadPicture(selected);
+    if (!picture)
+      error = "The selected file is not a supported image.";
+    else if (picture->w > 8192 || picture->h > 8192 || picture->w * picture->h > 16 * 1024 * 1024)
+      error = "The selected image dimensions are too large.";
+    else if (IMG_SavePNG(picture, temporary.c_str()) != 0 || !RenameOver(temporary, destination))
+      error = "The cover could not be saved on the SD card.";
+    SDL_FreeSurface(picture);
+    if (!error.empty())
+      std::remove(temporary.c_str());
+  });
+  if (!error.empty())
   {
-    ReloadCover(game);
-    Toast("Cover imported");
+    RenderMessage("Cover import failed", std::array<std::string, 1>{error}, true);
     return;
   }
-  if (cancel.load(std::memory_order_acquire))
-    return;
-  std::vector<std::string> lines;
-  lines.emplace_back(m_localization.Translate(
-      reason.empty() ? "The selected cover could not be imported safely." : reason));
-  if (!detail.empty())
-    lines.emplace_back(std::move(detail));
-  RenderMessage("Cover import failed", lines);
+  ReloadCover(game);
+  Toast("Cover imported");
 }
 
 void Launcher::CoverSettings(Game* game)
 {
-  if (!game)
-    return;
-
   const std::string cover_path = CoverPath(*game);
   (void)RecoverAtomicFile(cover_path);
   const std::array<Row, 2> actions = {
@@ -15695,6 +15563,7 @@ void Launcher::CoverSettings(Game* game)
     ShowInfoCard("Cover settings", action.label, info.kind, info.description, action.value,
                  "Per-game setting", true, true);
   };
+  bool has_custom_cover = RegularFileExists(cover_path);
   const auto activate = [&] {
     m_dropdown_row = cards[selection];
     if (selection == 0)
@@ -15702,34 +15571,24 @@ void Launcher::CoverSettings(Game* game)
     else
       ImportCoverFromFile(game);
     m_dropdown_row.reset();
+    has_custom_cover = RegularFileExists(cover_path);
   };
   const auto remove_custom_cover = [&] {
-    if (!RegularFileExists(cover_path) ||
-        !Confirm("Remove custom cover?",
-                 std::array<std::string, 2>{
-                     "The downloaded or imported cover will be deleted.",
-                     "Dolphin will use the game's embedded artwork when available."},
+    if (!Confirm("Remove custom cover?",
+                 std::array<std::string, 1>{"The downloaded or imported cover will be deleted."},
                  true, "Remove"))
     {
       return;
     }
 
-    int removal_error = 0;
-    if (!RecoverAtomicFile(cover_path))
-      removal_error = errno != 0 ? errno : EIO;
-    else if (std::remove(cover_path.c_str()) != 0 && errno != ENOENT)
-      removal_error = errno != 0 ? errno : EIO;
-    if (removal_error != 0)
+    if (std::remove(cover_path.c_str()) != 0)
     {
-      RenderMessage("Cover removal failed",
-                    std::array<std::string, 1>{std::strerror(removal_error)});
+      RenderMessage("Cover removal failed", std::array<std::string, 1>{std::strerror(errno)});
+      return;
     }
-    else
-    {
-      fsdevCommitDevice("sdmc");
-      ReloadCover(game);
-      Toast("Custom cover removed");
-    }
+    has_custom_cover = false;
+    ReloadCover(game);
+    Toast("Custom cover removed");
   };
 
   const PageScope page(&m_page, [&] {
@@ -15753,7 +15612,6 @@ void Launcher::CoverSettings(Game* game)
       ui::Wrapped(x, card.y + 92, width, Tr(info.description), 18, 4, ui::SOFT);
     }
   });
-  bool has_custom_cover = RegularFileExists(cover_path);
   BeginScreenFx();
   while (BeginFrame())
   {
@@ -15803,7 +15661,6 @@ void Launcher::CoverSettings(Game* game)
       }
       if (choose)
         activate();
-      has_custom_cover = RegularFileExists(cover_path);
     }
     m_page();
     ButtonHints hints{{"A", "Choose"}, {"X", "Info"}};

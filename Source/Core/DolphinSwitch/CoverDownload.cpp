@@ -3,12 +3,12 @@
 // Derived in part from Cemu-NX SteamGridDB code (MPL-2.0).
 
 #include "DolphinSwitch/CoverDownload.h"
+#include "DolphinSwitch/file_ops.h"
 
 #include <curl/curl.h>
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -28,37 +28,22 @@ namespace
 {
 constexpr std::size_t MAX_BODY_SIZE = 24 * 1024 * 1024;
 bool s_initialized = false;
+// The requests share this one, so that a server is only connected to once.
+CURL* s_curl = nullptr;
 
 struct Buffer
 {
   std::string data;
 };
 
-struct TransferContext
+bool IsCancelled(const std::atomic_bool* cancel)
 {
-  const RequestOptions* options = nullptr;
-  TransferStage stage = TransferStage::Image;
-};
-
-bool IsCancelled(const RequestOptions* options)
-{
-  return options && options->cancel && options->cancel->load(std::memory_order_relaxed);
+  return cancel && cancel->load(std::memory_order_relaxed);
 }
 
-int TransferCallback(void* user, curl_off_t download_total, curl_off_t downloaded, curl_off_t,
-                     curl_off_t)
+int TransferCallback(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
 {
-  const auto* context = static_cast<const TransferContext*>(user);
-  if (!context || IsCancelled(context->options))
-    return 1;
-  if (context->options && context->options->progress)
-  {
-    const auto value = [](curl_off_t size) {
-      return size > 0 ? static_cast<std::uint64_t>(size) : std::uint64_t{0};
-    };
-    context->options->progress(context->stage, value(downloaded), value(download_total));
-  }
-  return IsCancelled(context->options) ? 1 : 0;
+  return IsCancelled(static_cast<const std::atomic_bool*>(user)) ? 1 : 0;
 }
 
 std::size_t WriteCallback(void* data, std::size_t size, std::size_t count, void* user)
@@ -81,19 +66,18 @@ enum class HttpResult
 };
 
 HttpResult HttpGet(const std::string& url, const std::string& bearer, std::string* output,
-                   long* status_code, TransferStage stage, const RequestOptions* options)
+                   long* status_code, const std::atomic_bool* cancel)
 {
-  if (status_code)
-    *status_code = 0;
-  if (IsCancelled(options))
+  *status_code = 0;
+  if (IsCancelled(cancel))
     return HttpResult::Cancelled;
-  if (!s_initialized || !output)
-    return HttpResult::Failed;
-  CURL* curl = curl_easy_init();
+  if (s_initialized && !s_curl)
+    s_curl = curl_easy_init();
+  CURL* const curl = s_curl;
   if (!curl)
     return HttpResult::Failed;
+  curl_easy_reset(curl);
   Buffer buffer;
-  const TransferContext transfer{options, stage};
   curl_slist* headers = nullptr;
   if (!bearer.empty())
   {
@@ -106,7 +90,7 @@ HttpResult HttpGet(const std::string& url, const std::string& bearer, std::strin
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buffer);
   curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, TransferCallback);
-  curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &transfer);
+  curl_easy_setopt(curl, CURLOPT_XFERINFODATA, cancel);
   curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
@@ -119,19 +103,16 @@ HttpResult HttpGet(const std::string& url, const std::string& bearer, std::strin
   curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS);
 #endif
   curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-  curl_easy_setopt(curl, CURLOPT_TIMEOUT, 25L);
+  curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+  curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 15L);
   curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(MAX_BODY_SIZE));
   curl_easy_setopt(curl, CURLOPT_USERAGENT, "Dolphin-NX/" DOLPHIN_SWITCH_RELEASE_VERSION);
   const CURLcode result = curl_easy_perform(curl);
-  long code = 0;
-  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
-  if (status_code)
-    *status_code = code;
-  if (headers)
-    curl_slist_free_all(headers);
-  curl_easy_cleanup(curl);
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, status_code);
+  curl_easy_setopt(curl, CURLOPT_HTTPHEADER, nullptr);
+  curl_slist_free_all(headers);
   output->swap(buffer.data);
-  if (IsCancelled(options))
+  if (IsCancelled(cancel))
     return HttpResult::Cancelled;
   return result == CURLE_OK ? HttpResult::Ok : HttpResult::Failed;
 }
@@ -431,13 +412,14 @@ bool Initialize()
 
 void Shutdown()
 {
+  curl_easy_cleanup(std::exchange(s_curl, nullptr));
   if (s_initialized)
     curl_global_cleanup();
   s_initialized = false;
 }
 
 Result SearchGames(const std::string& api_key, const std::string& title,
-                   std::vector<GameResult>* results, const RequestOptions* options)
+                   std::vector<GameResult>* results, const std::atomic_bool* cancel)
 {
   if (!results)
     return Result::Error;
@@ -448,7 +430,7 @@ Result SearchGames(const std::string& api_key, const std::string& title,
   long code = 0;
   const HttpResult request =
       HttpGet("https://www.steamgriddb.com/api/v2/search/autocomplete/" + UrlEncode(title), api_key,
-              &response, &code, TransferStage::Search, options);
+              &response, &code, cancel);
   if (request != HttpResult::Ok)
     return RequestResult(request);
   const Result status = StatusResult(code);
@@ -471,7 +453,7 @@ Result SearchGames(const std::string& api_key, const std::string& title,
 
 static Result FetchArtworkKind(const std::string& api_key, long game_id, const char* kind,
                                const char* dimensions, std::vector<Artwork>* artwork,
-                               const RequestOptions* options)
+                               const std::atomic_bool* cancel)
 {
   if (!artwork)
     return Result::Error;
@@ -487,8 +469,7 @@ static Result FetchArtworkKind(const std::string& api_key, long game_id, const c
                 kind, game_id, *dimensions ? "&dimensions=" : "", dimensions);
   std::string response;
   long code = 0;
-  const HttpResult request =
-      HttpGet(endpoint, api_key, &response, &code, TransferStage::Artwork, options);
+  const HttpResult request = HttpGet(endpoint, api_key, &response, &code, cancel);
   if (request != HttpResult::Ok)
     return RequestResult(request);
   const Result status = StatusResult(code);
@@ -523,22 +504,22 @@ static Result FetchArtworkKind(const std::string& api_key, long game_id, const c
 }
 
 Result FetchArtwork(const std::string& api_key, long game_id, std::vector<Artwork>* artwork,
-                    const RequestOptions* options)
+                    const std::atomic_bool* cancel)
 {
-  return FetchArtworkKind(api_key, game_id, "grids", "600x900", artwork, options);
+  return FetchArtworkKind(api_key, game_id, "grids", "600x900", artwork, cancel);
 }
 
 Result FetchBackgrounds(const std::string& api_key, long game_id, std::vector<Artwork>* artwork,
-                        const RequestOptions* options)
+                        const std::atomic_bool* cancel)
 {
-  const Result result = FetchArtworkKind(api_key, game_id, "heroes", "", artwork, options);
+  const Result result = FetchArtworkKind(api_key, game_id, "heroes", "", artwork, cancel);
   return result == Result::NotFound ?
-             FetchArtworkKind(api_key, game_id, "grids", "920x430,460x215", artwork, options) :
+             FetchArtworkKind(api_key, game_id, "grids", "920x430,460x215", artwork, cancel) :
              result;
 }
 
 Result FetchIcons(const std::string& api_key, long game_id, std::vector<Artwork>* artwork,
-                  const RequestOptions* options)
+                  const std::atomic_bool* cancel)
 {
   if (!artwork)
     return Result::Error;
@@ -552,8 +533,7 @@ Result FetchIcons(const std::string& api_key, long game_id, std::vector<Artwork>
   const auto append_endpoint = [&](const std::string& endpoint) {
     std::string response;
     long code = 0;
-    const HttpResult request =
-        HttpGet(endpoint, api_key, &response, &code, TransferStage::Artwork, options);
+    const HttpResult request = HttpGet(endpoint, api_key, &response, &code, cancel);
     if (request != HttpResult::Ok)
       return RequestResult(request);
     const Result status = StatusResult(code);
@@ -602,18 +582,16 @@ Result FetchIcons(const std::string& api_key, long game_id, std::vector<Artwork>
 }
 
 Result DownloadImage(const std::string& url, const std::string& output_path,
-                     const RequestOptions* options)
+                     const std::atomic_bool* cancel)
 {
   std::string data;
   long code = 0;
   if (url.empty())
     return Result::NetworkError;
-  const HttpResult request = HttpGet(url, {}, &data, &code, TransferStage::Image, options);
-  if (request != HttpResult::Ok)
-    return RequestResult(request);
-  if (IsCancelled(options))
+  const HttpResult request = HttpGet(url, {}, &data, &code, cancel);
+  if (request == HttpResult::Cancelled)
     return Result::Cancelled;
-  if (code < 200 || code >= 300 || data.size() < 64)
+  if (request != HttpResult::Ok || code < 200 || code >= 300 || data.size() < 64)
     return Result::Error;
   const auto* bytes = reinterpret_cast<const unsigned char*>(data.data());
   const bool png = bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G';
@@ -626,53 +604,18 @@ Result DownloadImage(const std::string& url, const std::string& output_path,
     return Result::Error;
   const bool written = std::fwrite(data.data(), 1, data.size(), file) == data.size();
   const bool closed = std::fclose(file) == 0;
-  if (!written || !closed)
-  {
-    std::remove(temporary.c_str());
-    return Result::Error;
-  }
-
-  // Horizon's filesystem rename does not replace an existing destination. Preserve the current
-  // image until the completed download has been moved into place so changing covers is safe.
-  const std::string backup = output_path + ".bak";
-  errno = 0;
-  if (std::remove(backup.c_str()) != 0 && errno != ENOENT)
-  {
-    std::remove(temporary.c_str());
-    return Result::Error;
-  }
-
-  errno = 0;
-  const bool had_existing = std::rename(output_path.c_str(), backup.c_str()) == 0;
-  if (!had_existing && errno != ENOENT)
-  {
-    std::remove(temporary.c_str());
-    return Result::Error;
-  }
-
-  if (std::rename(temporary.c_str(), output_path.c_str()) != 0)
-  {
-    if (had_existing)
-      std::rename(backup.c_str(), output_path.c_str());
-    std::remove(temporary.c_str());
-    return Result::Error;
-  }
-  if (had_existing)
-    std::remove(backup.c_str());
-  return Result::Ok;
+  if (written && closed && RenameOver(temporary, output_path))
+    return Result::Ok;
+  std::remove(temporary.c_str());
+  return Result::Error;
 }
 
 Result DownloadBestCover(const std::string& api_key, const std::string& title,
-                         const std::string& output_path, CoverSelection* selection,
-                         const RequestOptions* options)
+                         const std::string& output_path, long* game_id,
+                         const std::atomic_bool* cancel)
 {
-  if (selection)
-    *selection = {};
-  if (IsCancelled(options))
-    return Result::Cancelled;
-
   std::vector<GameResult> games;
-  Result result = SearchGames(api_key, title, &games, options);
+  Result result = SearchGames(api_key, title, &games, cancel);
   if (result != Result::Ok)
     return result;
 
@@ -682,16 +625,13 @@ Result DownloadBestCover(const std::string& api_key, const std::string& title,
                      return GameMatchScore(wanted, left) > GameMatchScore(wanted, right);
                    });
 
-  // A search occasionally returns a similarly named game without any portrait grids. Try a few
-  // close matches before treating the title as missing, while keeping batch requests bounded.
+  // (the closest match can have no portrait covers)
   const std::size_t attempts = std::min<std::size_t>(games.size(), 5);
   Result last_result = Result::NotFound;
   for (std::size_t index = 0; index < attempts; ++index)
   {
-    if (IsCancelled(options))
-      return Result::Cancelled;
     std::vector<Artwork> artwork;
-    result = FetchArtwork(api_key, games[index].id, &artwork, options);
+    result = FetchArtwork(api_key, games[index].id, &artwork, cancel);
     if (result == Result::Cancelled || result == Result::NoKey || result == Result::NetworkError)
       return result;
     if (result != Result::Ok)
@@ -707,11 +647,10 @@ Result DownloadBestCover(const std::string& api_key, const std::string& title,
     if (best == artwork.end())
       continue;
 
-    result = DownloadImage(best->url, output_path, options);
+    result = DownloadImage(best->url, output_path, cancel);
     if (result != Result::Ok)
       return result;
-    if (selection)
-      *selection = {games[index].id, games[index].name, *best};
+    *game_id = games[index].id;
     return Result::Ok;
   }
   return last_result;

@@ -31,14 +31,6 @@ struct Location
   std::string path;
   std::string label;
   std::string mount_alias;
-  std::string physical_id;
-  std::string serial_number;
-  std::uint16_t vendor_id = 0;
-  std::uint16_t product_id = 0;
-  std::uint8_t lun = 0;
-  std::uint32_t partition = 0;
-  std::uint8_t filesystem_type = 0;
-  std::uint64_t capacity = 0;
 };
 
 enum class SmbConnectionState
@@ -56,13 +48,13 @@ struct UsbSnapshot
   std::vector<Location> locations;
 };
 
-using UsbStatusCallback = void (*)(void* user_data);
+using UsbStatusCallback = void (*)();
 
 bool InitializeUsb(std::string* error = nullptr);
 std::uint64_t UsbStatusGeneration();
 // Sets the callback for USB topology and SMB connection changes (another thread; it must not block).
 // Null removes it; once this returns, an old callback is no longer running.
-void SetUsbStatusCallback(UsbStatusCallback callback, void* user_data = nullptr);
+void SetUsbStatusCallback(UsbStatusCallback callback);
 // Returns the generation and volume list from one consistent callback snapshot.
 // Diff Location::id against the previous snapshot for targeted hotplug updates.
 UsbSnapshot GetUsbSnapshot();

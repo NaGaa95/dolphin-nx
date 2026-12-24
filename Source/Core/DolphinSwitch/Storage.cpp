@@ -170,7 +170,14 @@ std::mutex s_usb_mutex;
 std::vector<UsbHsFsDevice> s_usb_devices;
 std::mutex s_usb_callback_mutex;
 UsbStatusCallback s_usb_callback = nullptr;
-void* s_usb_callback_data = nullptr;
+
+// (the lock: a callback that was taken away is no longer running)
+void NotifyStorageChanged()
+{
+  std::lock_guard lock(s_usb_callback_mutex);
+  if (s_usb_callback)
+    s_usb_callback();
+}
 
 void UsbStatusChanged(const UsbHsFsDevice* devices, u32 count, void*)
 {
@@ -182,11 +189,7 @@ void UsbStatusChanged(const UsbHsFsDevice* devices, u32 count, void*)
     s_usb_generation.fetch_add(1, std::memory_order_release);
   }
 
-  // Calls are serialized with registration changes, so unregistering also fences the userdata; the
-  // USB snapshot mutex is never held while calling out.
-  std::lock_guard callback_lock(s_usb_callback_mutex);
-  if (s_usb_callback)
-    s_usb_callback(s_usb_callback_data);
+  NotifyStorageChanged();
 }
 
 int Fail(_reent* reent, int error)
@@ -682,8 +685,7 @@ int ReopenDirectoryUnlocked(SmbDir* directory)
     return ENOTCONN;
   }
   directory->context_generation = directory->mount->context_generation;
-  // Replaying entries is safe for a read-only enumeration. Skip entries that
-  // were already returned so callers do not see duplicates after reconnect.
+  // Past the entries that were already returned.
   for (std::size_t i = 0; i < directory->entry_index; ++i)
   {
     if (!smb2_readdir(directory->mount->context, directory->handle))
@@ -963,8 +965,6 @@ bool ComputeSeekTarget(std::uint64_t base, off_t delta, std::uint64_t* target)
     return true;
   }
 
-  // Avoid negating the most-negative off_t value, which is undefined signed
-  // overflow. -(delta + 1) is always representable.
   const auto magnitude = static_cast<std::uint64_t>(-(delta + 1)) + 1;
   if (magnitude > base)
     return false;
@@ -1370,8 +1370,6 @@ int SmbDirNext(_reent* reent, DIR_ITER* state, char* name, struct stat* output)
     return Fail(reent, ENOENT);
   }
   std::snprintf(name, NAME_MAX, "%s", entry->name);
-  // QUERY_DIRECTORY already supplied this metadata. Feeding it directly to
-  // devoptab avoids a separate SMB stat request for every library entry.
   FillStat(output, entry->st);
   if (directory->entries->size() < SMB_DIRECTORY_ENTRY_LIMIT + 1)
     directory->entries->push_back({entry->name, *output});
@@ -1562,19 +1560,10 @@ Location MakeUsbLocation(const UsbHsFsDevice& device)
 {
   Location location;
   location.id = UsbVolumeId(device);
-  location.physical_id = UsbPhysicalId(device);
   location.mount_alias = device.name;
   location.path = device.name;
   if (!location.path.empty() && location.path.back() != '/')
     location.path += '/';
-  location.serial_number.assign(device.serial_number,
-                                strnlen(device.serial_number, sizeof(device.serial_number)));
-  location.vendor_id = device.vid;
-  location.product_id = device.pid;
-  location.lun = device.lun;
-  location.partition = device.fs_idx;
-  location.filesystem_type = device.fs_type;
-  location.capacity = device.capacity;
 
   const std::uint64_t gib = device.capacity / (1024ULL * 1024ULL * 1024ULL);
   char label[256];
@@ -1583,13 +1572,6 @@ Location MakeUsbLocation(const UsbHsFsDevice& device)
                 device.product_name, static_cast<unsigned long long>(gib));
   location.label = label;
   return location;
-}
-
-void NotifyStorageChanged()
-{
-  std::lock_guard lock(s_usb_callback_mutex);
-  if (s_usb_callback)
-    s_usb_callback(s_usb_callback_data);
 }
 
 void CloseUnmountedSmb()
@@ -1767,11 +1749,10 @@ void StopKeeper()
 }
 }  // namespace
 
-void SetUsbStatusCallback(UsbStatusCallback callback, void* user_data)
+void SetUsbStatusCallback(UsbStatusCallback callback)
 {
   std::lock_guard lock(s_usb_callback_mutex);
   s_usb_callback = callback;
-  s_usb_callback_data = callback ? user_data : nullptr;
 }
 
 std::string SmbRootPath(const std::string& id)
