@@ -73,8 +73,9 @@ std::string ResolveUsbPath(const std::string& id);
 // stops its logical units. The disk may be unplugged after this returns true.
 bool SafelyEjectUsb(const std::string& id, std::string* error = nullptr);
 
+// refused: the server answered, so another attempt would fail as well.
 bool MountSmb(const SmbShare& share, std::string* error = nullptr,
-              const std::atomic_bool* cancel = nullptr);
+              const std::atomic_bool* cancel = nullptr, bool* refused = nullptr);
 // Returns at once: the connection is closed in the background.
 bool UnmountSmb(const std::string& id);
 // False for a share whose connection dropped, until it is connected again.

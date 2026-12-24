@@ -1170,15 +1170,7 @@ struct SmbAutoMountState
 {
   std::atomic_bool cancel{false};
   std::atomic_bool complete{false};
-  std::mutex mutex;
-  std::deque<std::string> mounted_roots;
-};
-
-struct UsbInitializationState
-{
-  std::atomic_bool complete{false};
-  bool success = false;
-  std::string error;
+  std::atomic_bool tried{false};  // each share, at least once
 };
 
 struct Row
@@ -2032,11 +2024,11 @@ private:
   void SaveShares();
   void StartAutoMountShares();
   void StopAutoMountShares();
-  void PumpAutoMountShares();
+  void QueueReconnectedSources();
   void StartUsbInitialization();
   void StopUsbInitialization();
-  void PumpUsbInitialization();
-  bool RefreshConfiguredUsbSources();
+  void RefreshConfiguredUsbSources();
+  void RefreshUsbLibrary();
   void LoadLibraryIdentities();
   void SaveLibraryIdentities();
   std::string CanonicalLibraryPath(std::string_view path) const;
@@ -2257,7 +2249,7 @@ private:
   void GameSourcesScreen();
   void NetworkSharesScreen();
   bool EditSmbShare(Storage::SmbShare* share, bool creating);
-  bool MountShare(const Storage::SmbShare& share, std::string_view title);
+  bool MountShare(const Storage::SmbShare& share, std::string_view title = "Connecting SMB share");
   void FileManager();
   std::string FileBrowser(const std::string& start, bool select_folder, bool select_game,
                           bool manage, std::span<const std::string_view> extensions = {},
@@ -2331,11 +2323,12 @@ private:
   std::shared_ptr<LibraryScanState> m_library_scan;
   std::thread m_library_scan_thread;
   std::vector<std::string> m_pending_scan_sources;
+  std::vector<std::string> m_offline_sources;
   bool m_pending_nand_reconciliation = false;
   std::unordered_set<std::string> m_unavailable_usb_ids;
   std::shared_ptr<SmbAutoMountState> m_smb_auto_mount;
   std::thread m_smb_auto_mount_thread;
-  std::shared_ptr<UsbInitializationState> m_usb_initialization;
+  std::atomic_bool m_usb_starting{false};
   std::thread m_usb_initialization_thread;
   UICommon::GameFileCache m_game_cache;
   std::optional<LaunchRequest> m_pending_launch;
@@ -2714,10 +2707,9 @@ void Launcher::PrepareApplicationExit()
     m_smb_auto_mount->cancel.store(true, std::memory_order_release);
 
   Uint32 next_closing_frame = SDL_GetTicks() + 100;
-  while (
-      (m_library_scan && !m_library_scan->complete.load(std::memory_order_acquire)) ||
-      (m_usb_initialization && !m_usb_initialization->complete.load(std::memory_order_acquire)) ||
-      (m_smb_auto_mount && !m_smb_auto_mount->complete.load(std::memory_order_acquire)))
+  while ((m_library_scan && !m_library_scan->complete.load(std::memory_order_acquire)) ||
+         m_usb_starting ||
+         (m_smb_auto_mount && !m_smb_auto_mount->complete.load(std::memory_order_acquire)))
   {
     SDL_PumpEvents();
     const Uint32 now = SDL_GetTicks();
@@ -4115,20 +4107,23 @@ void Launcher::StartAutoMountShares()
     return;
   auto state = std::make_shared<SmbAutoMountState>();
   m_smb_auto_mount = state;
-  m_smb_auto_mount_thread = std::thread([state, shares = std::move(shares)] {
-    for (const Storage::SmbShare& share : shares)
+  m_smb_auto_mount_thread = std::thread([state, shares = std::move(shares)]() mutable {
+    // The Wi-Fi or the server may still be waking up: a share that can't be reached is tried again.
+    for (int pause = 5; !shares.empty() && !state->cancel; pause = std::min(pause * 2, 60))
     {
-      if (state->cancel.load(std::memory_order_acquire))
-        break;
-      std::string error;
-      if (Storage::MountSmb(share, &error, &state->cancel))
-      {
-        std::lock_guard lock(state->mutex);
-        state->mounted_roots.push_back(Storage::SmbRootPath(share.id));
-      }
+      std::erase_if(shares, [&](const Storage::SmbShare& share) {
+        bool refused = false;
+        const bool done = !state->cancel &&
+                          (Storage::MountSmb(share, nullptr, &state->cancel, &refused) || refused);
+        WakeUi();
+        return done;
+      });
+      state->tried = true;
       WakeUi();
+      for (int wait = 0; wait < pause * 10 && !shares.empty() && !state->cancel; ++wait)
+        svcSleepThread(100'000'000);
     }
-    state->complete.store(true, std::memory_order_release);
+    state->complete = true;
     WakeUi();
   });
 }
@@ -4142,48 +4137,28 @@ void Launcher::StopAutoMountShares()
   m_smb_auto_mount.reset();
 }
 
-void Launcher::PumpAutoMountShares()
+// Game folders on a share that wasn't connected when they were scanned.
+void Launcher::QueueReconnectedSources()
 {
-  const std::shared_ptr<SmbAutoMountState> state = m_smb_auto_mount;
-  if (!state)
-    return;
-  std::deque<std::string> roots;
-  {
-    std::lock_guard lock(state->mutex);
-    roots.swap(state->mounted_roots);
-  }
-  for (const std::string& root : roots)
-  {
-    for (const std::string& source : m_sources)
-    {
-      if (PathAtOrBelow(source, root))
-        m_pending_scan_sources.push_back(source);
-    }
-  }
-  if (!roots.empty())
-  {
-    std::ranges::sort(m_pending_scan_sources);
-    m_pending_scan_sources.erase(
-        std::unique(m_pending_scan_sources.begin(), m_pending_scan_sources.end()),
-        m_pending_scan_sources.end());
-  }
-  if (state->complete.load(std::memory_order_acquire))
-  {
-    if (m_smb_auto_mount_thread.joinable())
-      m_smb_auto_mount_thread.join();
-    m_smb_auto_mount.reset();
-  }
+  std::erase_if(m_offline_sources, [&](const std::string& source) {
+    const auto share = std::ranges::find_if(m_shares, [&](const Storage::SmbShare& candidate) {
+      return PathAtOrBelow(source, Storage::SmbRootPath(candidate.id));
+    });
+    if (share != m_shares.end() && !Storage::IsSmbMounted(share->id))
+      return false;
+    if (share != m_shares.end())
+      m_pending_scan_sources.push_back(source);
+    return true;
+  });
 }
 
 void Launcher::StartUsbInitialization()
 {
-  if (m_usb_initialization || m_usb_initialization_thread.joinable())
-    return;
-  auto state = std::make_shared<UsbInitializationState>();
-  m_usb_initialization = state;
-  m_usb_initialization_thread = std::thread([state] {
-    state->success = Storage::InitializeUsb(&state->error);
-    state->complete.store(true, std::memory_order_release);
+  m_usb_starting = true;
+  m_usb_initialization_thread = std::thread([this] {
+    // (without usb:hs there are just no USB drives)
+    Storage::InitializeUsb();
+    m_usb_starting = false;
     WakeUi();
   });
 }
@@ -4192,18 +4167,6 @@ void Launcher::StopUsbInitialization()
 {
   if (m_usb_initialization_thread.joinable())
     m_usb_initialization_thread.join();
-  m_usb_initialization.reset();
-}
-
-void Launcher::PumpUsbInitialization()
-{
-  const std::shared_ptr<UsbInitializationState> state = m_usb_initialization;
-  if (!state || !state->complete.load(std::memory_order_acquire))
-    return;
-  if (m_usb_initialization_thread.joinable())
-    m_usb_initialization_thread.join();
-  // USB is optional: without usb:hs the launcher starts with no USB roots and no error.
-  m_usb_initialization.reset();
 }
 
 void Launcher::SaveSources()
@@ -4385,10 +4348,10 @@ void Launcher::EnsureSourceMountedAtStartup(const std::string& path)
   }
 }
 
-bool Launcher::RefreshConfiguredUsbSources()
+void Launcher::RefreshConfiguredUsbSources()
 {
   if (m_usb_source_bindings.empty() && !std::ranges::any_of(m_sources, IsUsbStoragePath))
-    return false;
+    return;
   m_usb_locations = Storage::ListUsbLocations();
   const auto previous_bindings = m_usb_source_bindings;
   std::vector<std::pair<std::string, std::string>> stable_bindings(m_sources.size());
@@ -4487,11 +4450,7 @@ bool Launcher::RefreshConfiguredUsbSources()
   m_sources = std::move(refreshed_sources);
   m_usb_source_bindings = std::move(refreshed_bindings);
   if (changed)
-  {
     SaveSources();
-    FlushPendingSaves();
-  }
-  return changed;
 }
 
 void Launcher::LoadLibraryIdentities()
@@ -14290,11 +14249,8 @@ bool Launcher::EditSmbShare(Storage::SmbShare* share, bool creating)
 
 void Launcher::NetworkSharesScreen()
 {
-  // The auto-mount worker must not replace a registration this screen edits: it is joined once here
-  // (the connections below stay asynchronous).
+  // Its worker must not replace a share that this screen edits. It starts again on every way out.
   StopAutoMountShares();
-  // Stopping the startup worker leaves out the shares it had not reached: mount the saved
-  // auto-mount set again on every way out (touch and back included), after this screen's edits.
   Common::ScopeGuard restart_auto_mounts([this] {
     if (!m_shutdown)
       StartAutoMountShares();
@@ -14336,19 +14292,6 @@ void Launcher::NetworkSharesScreen()
     list.Layout(panel, count(), {{0, ""}, {1, ""}}, m_rail != nullptr);
     DrawRows(&list, selection, row);
   });
-  // Connects a share, and scans the game folders on it.
-  const auto connect = [&](const Storage::SmbShare& share,
-                           std::string_view title = "Connecting SMB share") {
-    if (!MountShare(share, title))
-      return;
-    const std::string root = Storage::SmbRootPath(share.id);
-    for (const std::string& source : m_sources)
-    {
-      if (PathAtOrBelow(source, root))
-        m_pending_scan_sources.push_back(source);
-    }
-  };
-
   while (BeginFrame() && !RailLeaving())
   {
     SDL_Event event{};
@@ -14373,7 +14316,7 @@ void Launcher::NetworkSharesScreen()
         SaveShares();
         FlushPendingSaves();
         selection = static_cast<int>(m_shares.size());
-        connect(new_share);
+        MountShare(new_share);
         continue;
       }
       const int share_index = selection - 1;
@@ -14392,7 +14335,7 @@ void Launcher::NetworkSharesScreen()
       }
       else if (choice == 0)
       {
-        connect(selected_share);
+        MountShare(selected_share);
       }
       else if (choice == 1)
       {
@@ -14407,7 +14350,7 @@ void Launcher::NetworkSharesScreen()
         SaveShares();
         FlushPendingSaves();
         if (reconnect)
-          connect(selected_share, "Reconnecting SMB share");
+          MountShare(selected_share, "Reconnecting SMB share");
       }
       else if (choice == 2)
       {
@@ -16786,8 +16729,7 @@ std::optional<LaunchRequest> Launcher::Run()
         desired_selection_key.clear();
       }
     }
-    PumpUsbInitialization();
-    PumpAutoMountShares();
+    QueueReconnectedSources();
     selection = m_visible_games.empty() ?
                     0 :
                     std::clamp(selection, 0, static_cast<int>(m_visible_games.size()) - 1);
