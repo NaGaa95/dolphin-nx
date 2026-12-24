@@ -12,6 +12,8 @@ add_executable(dolphin-switch
   EmbeddedRuntime.h
   Deko3DName.h
   ExceptionStack.c
+  file_ops.cpp
+  file_ops.h
   Forwarder.h
   ForwarderStructs.h
   FrameGeneration.cpp
