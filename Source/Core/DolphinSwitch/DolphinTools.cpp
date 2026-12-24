@@ -14,7 +14,7 @@
 #include <string_view>
 #include <variant>
 
-#include <sys/stat.h>
+#include <sys/statvfs.h>
 
 #include <fmt/format.h>
 
@@ -172,7 +172,6 @@ constexpr std::array<std::string_view, 3> NAND_CERTIFICATE_FILES = {
 // Every NAND tool, and the scan thread's title listing: two IOS kernels at once clear each other's
 // NAND /tmp and finish each other's imports (and assert on the Wii root they share).
 std::recursive_mutex s_nand_mutex;
-std::mutex s_nand_certificate_mutex;
 
 bool HasRequiredCertificateMaterial(const std::string& root)
 {
@@ -294,8 +293,18 @@ std::string MemcardBackupPath(const std::string& card_path)
 bool SaveMemoryCard(Memcard::GCMemcard& card, const std::string& card_path)
 {
   const std::string backup = MemcardBackupPath(card_path);
-  if (!File::Copy(card_path, backup) || !card.Save())
+  // (under another name until it's whole)
+  const std::string copy = backup + ".tmp";
+  if (!File::CopyRegularFile(card_path, copy) || !File::Rename(copy, backup))
+  {
+    File::Delete(copy, File::IfAbsentBehavior::NoConsoleWarning);
     return false;
+  }
+  if (!card.Save())
+  {
+    File::Rename(backup, card_path);
+    return false;
+  }
   File::Delete(backup);
   return true;
 }
@@ -304,6 +313,9 @@ Result OpenMemoryCard(const std::string& card_path, std::optional<Memcard::GCMem
                       std::string* error)
 {
   const std::string backup = MemcardBackupPath(card_path);
+  // (older versions could leave an empty one)
+  if (File::IsFile(backup) && File::GetSize(backup) < File::GetSize(card_path))
+    File::Delete(backup);
   if (File::IsFile(backup) && !File::Rename(backup, card_path))
   {
     SetError(error, "The memory card's backup from an interrupted save could not be restored.");
@@ -532,13 +544,6 @@ Result DownloadGeckoCodes(const std::string& game_id, const std::string& game_td
   return count == 0 ? Result::Duplicate : Result::Success;
 }
 
-std::string GetDefaultMemcardPath(int slot)
-{
-  const ExpansionInterface::Slot exi_slot =
-      slot == 1 ? ExpansionInterface::Slot::B : ExpansionInterface::Slot::A;
-  return Config::GetMemcardPath(exi_slot, Config::Get(Config::MAIN_FALLBACK_REGION));
-}
-
 std::vector<GCSaveEntry> ListGCSaves(const std::string& card_path, std::string* error)
 {
   std::optional<Memcard::GCMemcard> card;
@@ -679,7 +684,8 @@ Result ImportWiiSave(const std::string& data_bin_path, bool overwrite, std::stri
   const Result result = MapWiiSaveResult(
       WiiSave::Import(data_bin_path, [overwrite] { return overwrite; }));
   if (result != Result::Success)
-    SetError(error, ResultMessage(result));
+    SetError(error, result == Result::NotFound ? "Start this game once, then import its save." :
+                                                 ResultMessage(result));
   return result;
 }
 
@@ -713,25 +719,22 @@ Result ExportAllWiiSaves(const std::string& destination, std::size_t* count, std
 Result DeleteWiiSave(u64 title_id, std::string* error)
 {
   std::lock_guard nand_lock{s_nand_mutex};
-  const std::string host_data_path =
-      Common::GetTitleDataPath(title_id, Common::FromWhichRoot::Configured);
-  const bool existed = File::IsDirectory(host_data_path);
   IOS::HLE::Kernel ios;
-  const IOS::HLE::FS::ResultCode result =
-      ios.GetFS()->Delete(IOS::PID_KERNEL, IOS::PID_KERNEL, Common::GetTitleDataPath(title_id));
-  if (result != IOS::HLE::FS::ResultCode::Success &&
-      result != IOS::HLE::FS::ResultCode::NotFound)
-  {
-    SetError(error, "The Wii save directory could not be removed.");
-    return Result::IoError;
-  }
-  if (File::IsDirectory(host_data_path) && !File::DeleteDirRecursively(host_data_path))
-  {
-    SetError(error, "The Wii save directory could not be removed.");
-    return Result::IoError;
-  }
-  if (!existed && result == IOS::HLE::FS::ResultCode::NotFound)
+  const auto fs = ios.GetFS();
+  // The folder itself stays: without it a channel can't save, and no save can be imported.
+  const std::string data_path = Common::GetTitleDataPath(title_id);
+  const auto files = fs->ReadDirectory(IOS::PID_KERNEL, IOS::PID_KERNEL, data_path);
+  if (!files)
     return Result::NotFound;
+  for (const std::string& name : *files)
+  {
+    if (fs->Delete(IOS::PID_KERNEL, IOS::PID_KERNEL, data_path + "/" + name) !=
+        IOS::HLE::FS::ResultCode::Success)
+    {
+      SetError(error, "The Wii save could not be removed.");
+      return Result::IoError;
+    }
+  }
   return Result::Success;
 }
 
@@ -776,12 +779,6 @@ std::vector<InstalledTitle> ListInstalledWiiTitles()
       title.revision = tmd.GetTitleVersion();
       title.region = tmd.GetRegion();
       title.bootable = IOS::ES::IsChannel(title_id);
-    }
-    struct stat info{};
-    if (::stat(Common::GetTMDFileName(title_id, Common::FromWhichRoot::Configured).c_str(),
-               &info) == 0)
-    {
-      title.modified = info.st_mtime;
     }
     result.emplace_back(std::move(title));
   }
@@ -925,12 +922,7 @@ NANDStatus CheckNAND()
   std::lock_guard nand_lock{s_nand_mutex};
   IOS::HLE::Kernel ios;
   const WiiUtils::NANDCheckResult status = WiiUtils::CheckNAND(ios);
-  return {status.bad,
-          status.titles_to_remove.size(),
-          status.used_clusters_user,
-          status.used_clusters_system,
-          status.used_inodes_user,
-          status.used_inodes_system};
+  return {status.bad, status.titles_to_remove.size()};
 }
 
 Result BackupNAND(const std::string& destination, std::string* error)
@@ -948,6 +940,7 @@ Result BackupNAND(const std::string& destination, std::string* error)
   }
   if (!CopyDirectoryTree(source, destination))
   {
+    File::DeleteDirRecursively(destination);
     SetError(error, "The NAND backup was incomplete. Check free space and the destination.");
     return Result::IoError;
   }
@@ -974,6 +967,15 @@ Result ImportBootMiiNAND(const std::string& nand_path, const std::string& keys_p
       validation != Result::Success)
     return validation;
 
+  // (the importer doesn't notice a full card, and the current NAND would be half replaced)
+  struct statvfs space{};
+  if (::statvfs(File::GetUserPath(D_USER_IDX).c_str(), &space) == 0 &&
+      static_cast<u64>(space.f_bavail) * space.f_frsize < 512 * 1024 * 1024)
+  {
+    SetError(error, "At least 512 MiB of free space is needed.");
+    return Result::NoSpace;
+  }
+
   DiscIO::NANDImporter importer;
   bool completed = false;
   importer.ImportNANDBin(
@@ -995,7 +997,6 @@ Result ImportBootMiiNAND(const std::string& nand_path, const std::string& keys_p
 Result ExtractNANDCertificates(const NANDCertificateSource& source, std::string* error)
 {
   std::lock_guard nand_lock{s_nand_mutex};
-  std::lock_guard lock{s_nand_certificate_mutex};
   if (const Result validation = ValidateBootMiiBackup(source.path, source.keys_path, error);
       validation != Result::Success)
     return validation;

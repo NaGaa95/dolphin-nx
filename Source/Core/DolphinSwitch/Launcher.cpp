@@ -9854,9 +9854,26 @@ void Launcher::GameCubeSlotSettings(int slot_number)
     return configured.empty() ? std::string(m_localization.Translate("Default: ")) + resolved :
                                 configured;
   };
+  // Dolphin uses one card or folder per region, and puts the region into the name.
+  const auto regional_name = [&](const std::string& path, bool folder) {
+    std::string names;
+    for (const DiscIO::Region region :
+         {DiscIO::Region::NTSC_U, DiscIO::Region::PAL, DiscIO::Region::NTSC_J})
+    {
+      const std::string used = folder ? Config::GetGCIFolderPath(path, slot, region) :
+                                        Config::GetMemcardPath(path, slot, region);
+      if (used == path)
+        return true;
+      names += (names.empty() ? "" : "\n") + FileName(used);
+    }
+    RenderMessage("Rename it first",
+                  std::array<std::string, 2>{
+                      Tr("Its name has to contain the region of the saves, like this:"), names});
+    return false;
+  };
   const auto choose_path = [&](const Config::Info<std::string>& info, bool folder,
-                               std::span<const std::string_view> extensions,
-                               std::string_view title) {
+                               std::span<const std::string_view> extensions, std::string_view title,
+                               bool regional = false) {
     const std::string configured = Config::Get(info);
     const int choice = Dropdown(title, {"Use Dolphin default", "Choose custom path"}, -1);
     if (choice == 0)
@@ -9870,7 +9887,7 @@ void Launcher::GameCubeSlotSettings(int slot_number)
     const std::string start =
         configured.empty() ? std::string{} : (folder ? configured : ParentPath(configured));
     const std::string selected = FileBrowser(start, folder, !folder, false, extensions, title);
-    if (!selected.empty())
+    if (!selected.empty() && (!regional || regional_name(selected, folder)))
     {
       Config::SetBase(info, selected);
       MarkConfigDirty();
@@ -9918,11 +9935,11 @@ void Launcher::GameCubeSlotSettings(int slot_number)
         {
           static constexpr std::array<std::string_view, 2> extensions = {".raw", ".gcp"};
           choose_path(Config::GetInfoForMemcardPath(slot), false, extensions,
-                      slot_name + " memory card");
+                      slot_name + " memory card", true);
         }
         else if (device == EXIDeviceType::MemoryCardFolder)
         {
-          choose_path(Config::GetInfoForGCIPath(slot), true, {}, slot_name + " GCI folder");
+          choose_path(Config::GetInfoForGCIPath(slot), true, {}, slot_name + " GCI folder", true);
         }
         else if (device == EXIDeviceType::AGP)
         {
@@ -11993,9 +12010,59 @@ void Launcher::GameModsSettings(Game* game)
       [](int index) { return index == 1; });
 }
 
+// Where a slot keeps its saves, or empty without a memory card.
+std::string GCSavePath(ExpansionInterface::Slot slot)
+{
+  switch (Config::Get(Config::GetInfoForEXIDevice(slot)))
+  {
+  case ExpansionInterface::EXIDeviceType::MemoryCard:
+    return Config::GetMemcardPath(slot, std::nullopt);
+  case ExpansionInterface::EXIDeviceType::MemoryCardFolder:
+    return Config::GetGCIFolderPath(slot, std::nullopt);
+  default:
+    return {};
+  }
+}
+
 void Launcher::GCSaveManager(int slot)
 {
-  std::string card_path = Tools::GetDefaultMemcardPath(slot);
+  const auto exi_slot = slot ? ExpansionInterface::Slot::B : ExpansionInterface::Slot::A;
+  const auto device = Config::Get(Config::GetInfoForEXIDevice(exi_slot));
+  if (device == ExpansionInterface::EXIDeviceType::MemoryCardFolder)
+  {
+    RenderMessage("GCI Folder",
+                  std::array<std::string, 3>{
+                      Tr("This slot keeps every save as a GCI file, in a folder for each region:"),
+                      GCSavePath(exi_slot), Tr("The file manager can copy and delete them.")});
+    return;
+  }
+  if (device != ExpansionInterface::EXIDeviceType::MemoryCard)
+  {
+    Toast("This slot has no memory card");
+    return;
+  }
+  std::vector<std::string> cards;
+  std::vector<std::string> regions;
+  for (const auto& [region, label] : std::array<std::pair<DiscIO::Region, const char*>, 3>{
+           {{DiscIO::Region::NTSC_U, "United States"},
+            {DiscIO::Region::PAL, "Europe"},
+            {DiscIO::Region::NTSC_J, "Japan"}}})
+  {
+    const std::string path = Config::GetMemcardPath(exi_slot, region);
+    if (!RegularFileExists(path))
+      continue;
+    cards.push_back(path);
+    regions.emplace_back(label);
+  }
+  if (cards.empty())
+  {
+    Toast("No game has used this memory card yet");
+    return;
+  }
+  const int card = cards.size() == 1 ? 0 : Dropdown("Console region", regions, -1);
+  if (card < 0)
+    return;
+  const std::string card_path = cards[card];
   std::string list_error;
   std::vector<Tools::GCSaveEntry> saves;
   const auto scan = [&] {
@@ -12511,14 +12578,17 @@ void Launcher::SaveDataSettings()
     nand_bad = Tools::CheckNAND().bad;
   };
   RunBusyTask("Save data & Wii NAND", "Scanning Dolphin user data", refresh);
+  const auto card_row = [](std::string_view label, ExpansionInterface::Slot slot) {
+    const std::string path = GCSavePath(slot);
+    return Row{std::string(label), path.empty() ? "None" : path, true, false, false, true,
+               path.empty()};
+  };
   RunRows(
       "Save data & Wii NAND", {},
       [&] {
         return std::vector<Row>{
-            {"GameCube memory card · Slot A", Tools::GetDefaultMemcardPath(0), true, false, false,
-             true, false},
-            {"GameCube memory card · Slot B", Tools::GetDefaultMemcardPath(1), true, false, false,
-             true, false},
+            card_row("GameCube memory card · Slot A", ExpansionInterface::Slot::A),
+            card_row("GameCube memory card · Slot B", ExpansionInterface::Slot::B),
             {"Wii save manager", std::to_string(wii_save_count) + " saves", true, false, false},
             {"Wii NAND tools", nand_bad ? "Attention required" : "Healthy", true, false, false},
         };

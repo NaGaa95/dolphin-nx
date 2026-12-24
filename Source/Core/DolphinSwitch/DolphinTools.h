@@ -70,7 +70,6 @@ struct GCSaveEntry
   u16 blocks = 0;
 };
 
-std::string GetDefaultMemcardPath(int slot);
 std::vector<GCSaveEntry> ListGCSaves(const std::string& card_path, std::string* error = nullptr);
 Result ImportGCSave(const std::string& card_path, const std::string& save_path,
                     std::string* error = nullptr);
@@ -102,7 +101,6 @@ struct InstalledTitle
   std::string game_id;
   std::string game_tdb_id;
   u16 revision = 0;
-  std::int64_t modified = 0;
   DiscIO::Region region = DiscIO::Region::Unknown;
   bool system_title = false;
   bool bootable = false;
@@ -131,10 +129,6 @@ struct NANDStatus
 {
   bool bad = false;
   std::size_t titles_to_remove = 0;
-  u64 used_clusters_user = 0;
-  u64 used_clusters_system = 0;
-  u64 used_inodes_user = 0;
-  u64 used_inodes_system = 0;
 };
 
 NANDStatus CheckNAND();
