@@ -476,6 +476,11 @@ if(ENABLE_LTO)
 
   if(supported)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
+    if(DOLPHIN_SWITCH)
+      # GCC's -flto=auto can miss cores: it finds one on an ARM PC
+      cmake_host_system_information(RESULT _lto_jobs QUERY NUMBER_OF_LOGICAL_CORES)
+      add_link_options("-flto=${_lto_jobs}")
+    endif()
   else()
     message(STATUS "IPO / LTO not supported: <${error}>")
   endif()
