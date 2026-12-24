@@ -1924,6 +1924,7 @@ public:
 private:
   bool Initialize(bool applet_installer = false);
   void Shutdown();
+  void ShowStartupFailure();
   bool ConfirmApplicationExit();
   void PrepareApplicationExit();
   void LoadDefaults();
@@ -16118,13 +16119,32 @@ void Launcher::PerGameMenu(Game* game, bool* launch, bool* rescan)
   }
 }
 
+// Says on a text console why there is no launcher.
+void Launcher::ShowStartupFailure()
+{
+  const std::string error = SDL_GetError();
+  Shutdown();
+  consoleInit(nullptr);
+  std::printf("Dolphin could not start.\n\n%s\n\nPress A to exit.", error.c_str());
+  consoleUpdate(nullptr);
+  PadState pad;
+  padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+  padInitializeDefault(&pad);
+  while (appletMainLoop())
+  {
+    padUpdate(&pad);
+    if (padGetButtonsDown(&pad) & HidNpadButton_A)
+      break;
+    svcSleepThread(16'000'000);
+  }
+  consoleExit(nullptr);
+}
+
 bool Launcher::RunAppletInstaller()
 {
   if (!Initialize(true))
   {
-    if (m_sdl_ready)
-      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dolphin Installer",
-                               "The SDL installer could not be initialized.", m_window);
+    ShowStartupFailure();
     return false;
   }
   enum class InstallState
@@ -16230,9 +16250,7 @@ std::optional<LaunchRequest> Launcher::Run()
 {
   if (!Initialize(false))
   {
-    if (m_sdl_ready)
-      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dolphin Launcher",
-                               "The full SDL launcher could not be initialized.", m_window);
+    ShowStartupFailure();
     return std::nullopt;
   }
   if (!m_store.GetBool("Launcher/WiimoteFovMigrated", false))

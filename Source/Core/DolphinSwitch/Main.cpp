@@ -116,26 +116,6 @@ struct PendingAlert
 
 std::vector<PendingAlert> s_pending_alerts;
 
-constexpr std::string_view VULKAN_RETURN_ARGUMENT = "--dolphin-vulkan-return";
-
-bool ScheduleLauncherRestart(const std::string& launcher_path)
-{
-  if (launcher_path.empty() || !envHasNextLoad())
-  {
-    std::fprintf(stderr,
-                 "[Dolphin Switch] Vulkan return: hbloader relaunch is unavailable; exiting "
-                 "instead of reusing the released display layer\n");
-    return false;
-  }
-
-  const std::string arguments = fmt::format("\"{}\" {}", launcher_path, VULKAN_RETURN_ARGUMENT);
-  const Result result = envSetNextLoad(launcher_path.c_str(), arguments.c_str());
-  if (R_FAILED(result))
-    std::fprintf(stderr, "[Dolphin Switch] failed to schedule launcher restart: %08x\n",
-                 static_cast<unsigned int>(result));
-  return R_SUCCEEDED(result);
-}
-
 bool ConfigureDefaultNWindow(NWindow* window, u32 width, u32 height)
 {
   if (!window || !nwindowIsValid(window))
@@ -1138,6 +1118,7 @@ std::string PrepareDefaultIso()
 SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
                              const std::string& launcher_path)
 {
+  (void)TakePendingAlerts();  // (what the launcher's tools reported)
   Core::System& system = Core::System::GetInstance();
   DolphinSwitch::LaunchRequest resolved_request = request;
 
@@ -1952,6 +1933,8 @@ int main(int argc, char** argv)
 #if defined(__SWITCH2__) && !defined(DOLPHIN_SWITCH_DEKO3D_RUNTIME)
     // (after the launcher's GL: the game's Vulkan or OpenGL renderer opens the GPU again)
     nx2MesaGpuRecover();
+    // (and after its window, which had a size of its own)
+    nx2DisplayInit();
 #endif
     const SessionResult result = RunGameSession(*request, launcher_path);
 #if defined(__SWITCH2__) && !defined(DOLPHIN_SWITCH_DEKO3D_RUNTIME)
@@ -1967,7 +1950,8 @@ int main(int argc, char** argv)
 #endif
     if (result.restart_launcher)
     {
-      (void)ScheduleLauncherRestart(launcher_path);
+      (void)DolphinSwitch::EmbeddedRuntime::ReturnToLauncher(launcher_path,
+                                                             result.launcher_message);
       break;
     }
     launcher_message = result.launcher_message;

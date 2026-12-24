@@ -169,6 +169,7 @@ static Result nx2ApplyPacing(int swap_interval)
 void nx2DisplayInit(void)
 {
 	mutexLock(&s_displayMutex);
+	s_dockedWidth = s_dockedHeight = 0;
 	nx2ApplyMode();
 	nwindowGetDimensions(nwindowGetDefault(), &s_lastWidth, &s_lastHeight);
 	mutexUnlock(&s_displayMutex);
