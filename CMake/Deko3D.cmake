@@ -32,7 +32,7 @@ if(_deko3d_missing)
   string(REPLACE ";" "\n  " _deko3d_missing_pretty "${_deko3d_missing}")
   message(FATAL_ERROR
     "deko3d not found:\n  ${_deko3d_missing_pretty}\n"
-    "Install it with dkp-pacman -S switch-tools deko3d.")
+    "Install mesa-nx's deko3d SDK (Tools/Switch/build.sh does).")
 endif()
 
 add_library(deko3d INTERFACE)

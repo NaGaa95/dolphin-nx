@@ -49,6 +49,14 @@ else
   export TMP="${TMPDIR}"
 fi
 
+# mesa-nx's newest drako3d goes over devkitPro's
+DRAKO3D_SDK_ZIP="$(printf '%s\n' "${ROOT}"/../mesa-nx/dist/drako3d-*-switch2-horizon-sdk.zip | sort -V | tail -n 1)"
+if [[ -f "${DRAKO3D_SDK_ZIP}" ]] &&
+  ! bsdtar -xOf "${DRAKO3D_SDK_ZIP}" opt/devkitpro/libounce/drako3d.sha256 | (cd "${DEVKITPRO}" && sha256sum --check --status 2>/dev/null); then
+  echo "Installing ${DRAKO3D_SDK_ZIP##*/}"
+  bsdtar -xmf "${DRAKO3D_SDK_ZIP}" -C "${DEVKITPRO}" --strip-components 2
+fi
+
 bash "${ROOT}/Tools/Switch/prepare_mesa_sdk_switch2.sh" "${MESA_SDK_ZIP}" "${BUILD_DIR}/mesa-sdk"
 
 cmake -S "${ROOT}" -B "${BUILD_DIR}" -G Ninja \

@@ -8,6 +8,10 @@
 
 #include <deko3d.hpp>
 
+#ifndef DK_HORIZON_SDK
+#error "devkitPro's deko3d lacks fixes that this backend needs: install mesa-nx's deko3d SDK"
+#endif
+
 #include "Common/CommonTypes.h"
 
 namespace Deko3D
