@@ -402,7 +402,7 @@ std::string SafeProfileName(std::string_view input)
   result.reserve(input.size());
   for (const unsigned char character : input)
   {
-    if (std::isalnum(character) || character == '-' || character == '_')
+    if (std::isalnum(character) || character == '-' || character == '_' || character >= 0x80)
       result += static_cast<char>(character);
     else if (result.empty() || result.back() != '_')
       result += '_';
@@ -9460,6 +9460,7 @@ void Launcher::ConsoleSettings(bool per_game, Game* game)
 
 void Launcher::SkylanderSettings()
 {
+  File::CreateDirs(Skylanders::CollectionDirectory());
   if (const auto error = Skylanders::Refresh(); !error.empty())
     Toast(error);
   RunRows(
@@ -10120,9 +10121,9 @@ std::vector<InputBinding> Launcher::GetControllerBindings(bool wii, std::string_
     add("Nunchuk Stick Down", "Nunchuk/Stick/Down", "`Y0-`");
     add("Nunchuk Stick Left", "Nunchuk/Stick/Left", "`X0-`");
     add("Nunchuk Stick Right", "Nunchuk/Stick/Right", "`X0+`");
-    add("Nunchuk Shake X", "Nunchuk/Shake/X", "`R3`");
-    add("Nunchuk Shake Y", "Nunchuk/Shake/Y", "`R3`");
-    add("Nunchuk Shake Z", "Nunchuk/Shake/Z", "`R3`");
+    add("Nunchuk Shake X", "Nunchuk/Shake/X", "");
+    add("Nunchuk Shake Y", "Nunchuk/Shake/Y", "");
+    add("Nunchuk Shake Z", "Nunchuk/Shake/Z", "");
     add("Nunchuk Tilt Forward", "Nunchuk/Tilt/Forward", "");
     add("Nunchuk Tilt Backward", "Nunchuk/Tilt/Backward", "");
     add("Nunchuk Tilt Left", "Nunchuk/Tilt/Left", "");
@@ -10313,44 +10314,47 @@ std::optional<std::string> Launcher::CaptureControllerInput(const InputBinding& 
                                                             std::string_view current)
 {
   const auto [box, clear, cancel] = CaptureRects();
-  while (BeginFrame())
-  {
-    SDL_GameControllerUpdate();
-    bool held = false;
-    if (m_controller && SDL_GameControllerGetAttached(m_controller))
+  // Until every control is released. False when the user has cancelled.
+  const auto wait_for_release = [&] {
+    while (BeginFrame())
     {
-      for (int button = 0; button < SDL_CONTROLLER_BUTTON_MAX; ++button)
+      SDL_Event event{};
+      while (PollEvent(&event))
+      {
+        int touch_x = 0;
+        int touch_y = 0;
+        if (FeedTouch(event, &touch_x, &touch_y) == TouchKind::Tap &&
+            ui::Contains(cancel, static_cast<float>(touch_x), static_cast<float>(touch_y)))
+          return false;
+        if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)
+          return false;
+      }
+      bool held = false;
+      for (int button = 0; m_controller && button < SDL_CONTROLLER_BUTTON_MAX; ++button)
         held |= SDL_GameControllerGetButton(m_controller,
                                             static_cast<SDL_GameControllerButton>(button)) != 0;
-      for (int axis = 0; axis < SDL_CONTROLLER_AXIS_MAX; ++axis)
+      for (int axis = 0; m_controller && axis < SDL_CONTROLLER_AXIS_MAX; ++axis)
         held |= std::abs(static_cast<int>(SDL_GameControllerGetAxis(
                     m_controller, static_cast<SDL_GameControllerAxis>(axis)))) > 16000;
+      if (!held)
+        return true;
+      RenderControllerCapture(binding, position, count, true, current);
+      WaitForNextFrame();
     }
-    SDL_Event event{};
-    while (PollEvent(&event))
-    {
-      int touch_x = 0;
-      int touch_y = 0;
-      if (FeedTouch(event, &touch_x, &touch_y) == TouchKind::Tap &&
-          ui::Contains(cancel, static_cast<float>(touch_x), static_cast<float>(touch_y)))
-        return std::nullopt;
-      if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)
-        return std::nullopt;
-    }
-    if (!held)
-      break;
-    RenderControllerCapture(binding, position, count, true, current);
-    WaitForNextFrame();
-  }
+    return false;
+  };
+  if (!wait_for_release())
+    return std::nullopt;
 
   int held_special = -1;
   Uint32 held_since = 0;
-  while (BeginFrame())
+  std::optional<std::string> assigned;
+  while (!assigned && BeginFrame())
   {
-    if (!m_controller || !SDL_GameControllerGetAttached(m_controller))
+    if (!m_controller)
       return std::nullopt;
     SDL_Event event{};
-    while (PollEvent(&event))
+    while (!assigned && PollEvent(&event))
     {
       int touch_x = 0;
       int touch_y = 0;
@@ -10362,7 +10366,8 @@ std::optional<std::string> Launcher::CaptureControllerInput(const InputBinding& 
         if (ui::Contains(cancel, static_cast<float>(touch_x), static_cast<float>(touch_y)))
           return std::nullopt;
       }
-      if (event.type == SDL_CONTROLLERBUTTONDOWN)
+      // (a press that isn't a press: PollEvent's, for the stick)
+      if (event.type == SDL_CONTROLLERBUTTONDOWN && event.cbutton.state == SDL_PRESSED)
       {
         if (event.cbutton.button == SDL_CONTROLLER_BUTTON_START ||
             event.cbutton.button == SDL_CONTROLLER_BUTTON_BACK)
@@ -10370,9 +10375,9 @@ std::optional<std::string> Launcher::CaptureControllerInput(const InputBinding& 
           held_special = event.cbutton.button;
           held_since = SDL_GetTicks();
         }
-        else if (const auto expression = SwitchExpressionForButton(event.cbutton.button))
+        else
         {
-          return expression;
+          assigned = SwitchExpressionForButton(event.cbutton.button);
         }
       }
       else if (event.type == SDL_CONTROLLERBUTTONUP && event.cbutton.button == held_special)
@@ -10381,8 +10386,7 @@ std::optional<std::string> Launcher::CaptureControllerInput(const InputBinding& 
       }
       else if (event.type == SDL_CONTROLLERAXISMOTION)
       {
-        if (const auto expression = SwitchExpressionForAxis(event.caxis.axis, event.caxis.value))
-          return expression;
+        assigned = SwitchExpressionForAxis(event.caxis.axis, event.caxis.value);
       }
       else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE)
       {
@@ -10392,8 +10396,7 @@ std::optional<std::string> Launcher::CaptureControllerInput(const InputBinding& 
     std::string status;
     if (held_special >= 0)
     {
-      const Uint32 held_for = SDL_GetTicks() - held_since;
-      if (held_for >= 800)
+      if (SDL_GetTicks() - held_since >= 800)
       {
         if (held_special == SDL_CONTROLLER_BUTTON_START)
           return std::string{};
@@ -10402,10 +10405,13 @@ std::optional<std::string> Launcher::CaptureControllerInput(const InputBinding& 
       status = held_special == SDL_CONTROLLER_BUTTON_START ? "Keep holding Plus to clear" :
                                                              "Keep holding Minus to cancel";
     }
-    RenderControllerCapture(binding, position, count, false, current, status);
-    WaitForNextFrame();
+    RenderControllerCapture(binding, position, count, assigned.has_value(), current, status);
+    WaitForNextFrame(held_special >= 0);
   }
-  return std::nullopt;
+  // A stick would move the cursor of the page.
+  if (assigned)
+    wait_for_release();
+  return assigned;
 }
 
 void Launcher::ControllerMappingSettings(bool wii, int port, bool per_game, Game* game,
@@ -10417,16 +10423,8 @@ void Launcher::ControllerMappingSettings(bool wii, int port, bool per_game, Game
       wii ? ReadControllerValue(shown_target, "Extension", "Nunchuk") : std::string{};
   const std::vector<InputBinding> bindings =
       GetControllerBindings(wii, extension, extension_only, triforce, orientation_hotkeys);
-  if (bindings.empty())
-  {
-    RenderMessage("Extension mapping",
-                  std::array<std::string, 3>{
-                      "This specialized extension is selected and will be emulated.",
-                      "Its advanced controls can be supplied through a Dolphin profile.",
-                      "Use Profiles to import that mapping, or select a common extension."},
-                  true);
-    return;
-  }
+  // Dolphin only knows defaults for these extensions; choosing another one writes them.
+  const bool has_defaults = !extension_only || extension == "Nunchuk" || extension == "Classic";
   const std::string title = triforce ? "Triforce control mapping" :
                             orientation_hotkeys ? "Orientation hotkeys" :
                             extension_only      ? "Extension mapping" :
@@ -10435,8 +10433,8 @@ void Launcher::ControllerMappingSettings(bool wii, int port, bool per_game, Game
                                          std::string(wii ? "Wii Remote " : "GameCube controller ") +
                                              std::to_string(port + 1);
   const auto read_expression = [&](const InputBinding& binding) {
-    return BindingDisplayName(
-        ReadControllerValue(shown_target, binding.key, binding.default_expression));
+    return BindingDisplayName(ReadControllerValue(
+        shown_target, binding.key, has_defaults ? binding.default_expression : std::string{}));
   };
   const auto assign = [&](int index) {
     if (!m_controller || !SDL_GameControllerGetAttached(m_controller))
@@ -10706,11 +10704,20 @@ void Launcher::WiiMotionSettings(int port, bool per_game, Game* game)
     values.emplace_back("IMUIR/Enabled", enabled ? "True" : "False");
     return WriteControllerValues(GetControllerTarget(true, port, per_game, game, true), values);
   };
+  const auto inherited = [&] {
+    return GetControllerTarget(true, port, per_game, game, false).inherited;
+  };
+  // (made only now: a game's own mapping no longer follows the one of all games)
+  const auto write = [&](std::string_view key, std::string value) {
+    return WriteControllerValue(GetControllerTarget(true, port, per_game, game, true), key, value);
+  };
+  const auto pointer_sensitivity = [&] {
+    const int yaw = std::clamp(read_int("IMUIR/Total Yaw", 70), 10, 180);
+    return std::clamp(7000 / yaw, 40, 200);
+  };
   RunRows(
       "Wii motion & pointer", "Wii Remote " + std::to_string(port + 1),
       [&] {
-        const int total_yaw = std::clamp(read_int("IMUIR/Total Yaw", 70), 10, 180);
-        const int sensitivity = std::clamp(7000 / total_yaw, 40, 200);
         return std::vector<Row>{
             {.label = "Motion controls",
              .value = sensors_enabled() ? "Sensors" : "Off",
@@ -10719,7 +10726,7 @@ void Launcher::WiiMotionSettings(int port, bool per_game, Game* game)
             {"Upright Wii Remote", read_bool("Options/Upright Wiimote", false) ? "On" : "Off"},
             {"Attach MotionPlus", read_bool("Extension/Attach MotionPlus", true) ? "On" : "Off"},
             {"Gyro pointer", read_bool("IMUIR/Enabled", true) ? "On" : "Off"},
-            {"Pointer sensitivity", std::to_string(sensitivity) + "%"},
+            {"Pointer sensitivity", std::to_string(pointer_sensitivity()) + "%"},
             {"Gyro dead zone", std::to_string(read_int("IMUGyroscope/Dead Zone", 2)) + " deg/s"},
             {"Auto-calibration",
              std::to_string(read_int("IMUGyroscope/Calibration Period", 3)) + " s"},
@@ -10741,22 +10748,19 @@ void Launcher::WiiMotionSettings(int port, bool per_game, Game* game)
           return false;
         }
         --index;
-        const ControllerTarget target = GetControllerTarget(true, port, per_game, game, true);
         if (index <= 3)
         {
           static constexpr std::array<std::string_view, 4> keys = {
               "Options/Sideways Wiimote", "Options/Upright Wiimote", "Extension/Attach MotionPlus",
               "IMUIR/Enabled"};
           const bool current = read_bool(keys[index], index == 2 || index == 3);
-          WriteControllerValue(target, keys[index], current ? "False" : "True");
+          write(keys[index], current ? "False" : "True");
         }
         else if (index == 4)
         {
-          const int yaw = std::clamp(read_int("IMUIR/Total Yaw", 70), 10, 180);
-          int sensitivity = std::clamp(7000 / yaw, 40, 200);
-          sensitivity = std::clamp(sensitivity + (delta < 0 ? -5 : 5), 40, 200);
-          WriteControllerValue(target, "IMUIR/Total Yaw",
-                               std::to_string(std::clamp(7000 / sensitivity, 10, 180)));
+          const int sensitivity = std::clamp(pointer_sensitivity() + (delta < 0 ? -5 : 5), 40, 200);
+          // (rounded, or a step down from 200% would end where it started)
+          write("IMUIR/Total Yaw", std::to_string((7000 + sensitivity / 2) / sensitivity));
         }
         else if (index >= 5 && index <= 8)
         {
@@ -10768,12 +10772,12 @@ void Launcher::WiiMotionSettings(int port, bool per_game, Game* game)
           const int item = index - 5;
           int value = read_int(keys[item], defaults[item]);
           value = std::clamp(value + (delta < 0 ? -1 : 1), 0, maxima[item]);
-          WriteControllerValue(target, keys[item], std::to_string(value));
+          write(keys[item], std::to_string(value));
         }
         else if (index == 9)
         {
           const bool current = read_bool("IR/Relative Input", true);
-          WriteControllerValue(target, "IR/Relative Input", current ? "False" : "True");
+          write("IR/Relative Input", current ? "False" : "True");
         }
         else if (index == 10 || index == 11)
         {
@@ -10781,19 +10785,15 @@ void Launcher::WiiMotionSettings(int port, bool per_game, Game* game)
           const int fallback = index == 10 ? 25 : 20;
           int value = std::clamp(read_int(key, fallback), 5, 360);
           value = std::clamp(value + (delta < 0 ? -5 : 5), 5, 360);
-          WriteControllerValue(target, key, std::to_string(value));
+          write(key, std::to_string(value));
         }
         else if (index == 12)
         {
           const InputBinding recenter{"Pointer recenter", "IMUIR/Recenter", "`R3`"};
-          if (delta < 0)
-            WriteControllerValue(target, recenter.key, std::string{});
-          else if (delta > 0)
-            WriteControllerValue(target, recenter.key, recenter.default_expression);
-          else if (const auto expression = CaptureControllerInput(
-                       recenter, 0, 1,
-                       BindingDisplayName(read(recenter.key, recenter.default_expression))))
-            WriteControllerValue(target, recenter.key, *expression);
+          if (const auto expression = CaptureControllerInput(
+                  recenter, 0, 1,
+                  BindingDisplayName(read(recenter.key, recenter.default_expression))))
+            write(recenter.key, *expression);
         }
         else
         {
@@ -10824,13 +10824,15 @@ void Launcher::WiiMotionSettings(int port, bool per_game, Game* game)
         static constexpr std::array<std::string_view, 13> defaults = {
             "False", "False", "True", "True", "70", "2", "3", "1", "0", "True", "25", "20", "`R3`"};
         if (index == 0)
-          return set_sensors(true);
+          return !inherited() && set_sensors(true);
         --index;
         if (index < 0 || index >= static_cast<int>(keys.size()))
           return false;
-        const ControllerTarget target = GetControllerTarget(true, port, per_game, game, true);
-        return WriteControllerValue(target, keys[index], std::string(defaults[index]));
-      });
+        if (inherited())
+          return false;
+        return write(keys[index], std::string(defaults[index]));
+      },
+      [](int index) { return index == 13; });
 }
 
 void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* game)
@@ -10850,6 +10852,9 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
     if (device.starts_with("Switch/") && device.size() > 7 && std::isdigit(device[7]))
       return std::clamp(device[7] - '0', 0, 3);
     return port;
+  };
+  const auto inherited = [&] {
+    return GetControllerTarget(wii, port, per_game, game, false).inherited;
   };
 
   if (!wii)
@@ -10895,7 +10900,7 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
           const bool adapter = effective_type() == SerialInterface::SIDEVICE_WIIU_ADAPTER;
           const bool gba = effective_type() == SerialInterface::SIDEVICE_GC_GBA_EMULATED;
           const bool mapping = !adapter && !gba;
-          return std::vector<Row>{
+          std::vector<Row> rows{
               {"Emulated device", std::string(type_names[type_index()])},
               {"Switch player",
                "Controller " + std::to_string(mapping ? player_number() + 1 : port + 1), mapping},
@@ -10919,16 +10924,18 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
                mapping},
               {"Trigger dead zone", std::to_string(read_int("Triggers/Dead Zone", 0)) + "%",
                mapping},
-              {"Profiles",
-               per_game && GetControllerTarget(false, port, true, game, false).inherited ?
-                   "Global mapping" :
-                   "Load / save",
-               mapping, false, false},
+              {"Profiles", inherited() ? "Global mapping" : "Load / save", mapping, false, false},
               {per_game ? "Reset game mapping" : "Reset Switch defaults",
                per_game ? "Use global mapping" : "This player only", mapping, true, false},
           };
+          // (Joy-Con keep their layout for every game)
+          if (per_game)
+            rows.erase(rows.begin() + 2);
+          return rows;
         },
         [&](int index, int delta) {
+          if (per_game && index >= 2)
+            ++index;
           if (index == 0)
           {
             int selected = type_index();
@@ -10941,6 +10948,8 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
             }
             else
               selected = (selected + (delta < 0 ? -1 : 1) + types.size()) % types.size();
+            if (selected == type_index())
+              return false;
             const std::string key = "PadType" + std::to_string(port);
             if (per_game && game)
               SetGameSetting(*game, "Controls", key,
@@ -10958,8 +10967,9 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
             int selected = player_number();
             selected = delta == 0 ? Dropdown("Physical controller", choices, selected) :
                                     (selected + (delta < 0 ? -1 : 1) + 4) % 4;
-            WriteControllerValue(GetControllerTarget(false, port, per_game, game, true), "Device",
-                                 SwitchControllerDevice(selected));
+            if (selected != player_number())
+              WriteControllerValue(GetControllerTarget(false, port, per_game, game, true), "Device",
+                                   SwitchControllerDevice(selected));
           }
           else if (index == 2)
           {
@@ -11021,6 +11031,8 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
           return false;
         },
         [&](int index) {
+          if (per_game && index >= 2)
+            ++index;
           if (index == 0)
           {
             if (per_game)
@@ -11035,6 +11047,8 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
             MarkConfigDirty();
             return true;
           }
+          if (inherited())
+            return false;
           const ControllerTarget target = GetControllerTarget(false, port, per_game, game, true);
           if (index == 1)
             return WriteControllerValue(target, "Device", SwitchControllerDevice(port));
@@ -11088,7 +11102,7 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
           stick_deadzone = std::to_string(read_int("Nunchuk/Stick/Dead Zone", 0)) + "%";
         else if (extension_values[ext] == "Classic")
           stick_deadzone = std::to_string(read_int("Classic/Left Stick/Dead Zone", 0)) + "%";
-        return std::vector<Row>{
+        std::vector<Row> rows{
             {"Switch player", "Controller " + std::to_string(player_number() + 1)},
             {"Joy-Con layout", std::string(ciface::Switch::GetJoyConLayoutName(
                                    ciface::Switch::GetJoyConLayout(player_number())))},
@@ -11101,16 +11115,17 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
             {"Rumble strength", std::to_string(rumble) + "%"},
             {"Extension stick dead zone", stick_deadzone,
              extension_values[ext] == "Nunchuk" || extension_values[ext] == "Classic"},
-            {"Profiles",
-             per_game && GetControllerTarget(true, port, true, game, false).inherited ?
-                 "Global mapping" :
-                 "Load / save",
-             true, false, false},
+            {"Profiles", inherited() ? "Global mapping" : "Load / save", true, false, false},
             {per_game ? "Reset game mapping" : "Reset Switch defaults",
              per_game ? "Use global mapping" : "This player only", true, true, false},
         };
+        if (per_game)
+          rows.erase(rows.begin() + 1);
+        return rows;
       },
       [&](int index, int delta) {
+        if (per_game && index >= 1)
+          ++index;
         if (index == 0)
         {
           std::vector<std::string> choices{"Switch controller 1", "Switch controller 2",
@@ -11118,8 +11133,9 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
           int selected = player_number();
           selected = delta == 0 ? Dropdown("Physical controller", choices, selected) :
                                   (selected + (delta < 0 ? -1 : 1) + 4) % 4;
-          WriteControllerValue(GetControllerTarget(true, port, per_game, game, true), "Device",
-                               SwitchControllerDevice(selected));
+          if (selected != player_number())
+            WriteControllerValue(GetControllerTarget(true, port, per_game, game, true), "Device",
+                                 SwitchControllerDevice(selected));
         }
         else if (index == 1)
         {
@@ -11149,8 +11165,21 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
           else
             selected = (selected + (delta < 0 ? -1 : 1) + extension_values.size()) %
                        extension_values.size();
-          WriteControllerValue(GetControllerTarget(true, port, per_game, game, true), "Extension",
-                               std::string(extension_values[selected]));
+          if (selected == extension_index())
+            return false;
+          const std::string_view extension = extension_values[selected];
+          const ControllerTarget target = GetControllerTarget(true, port, per_game, game, true);
+          std::vector<std::pair<std::string, std::string>> values{
+              {"Extension", std::string(extension)}};
+          // Dolphin only knows defaults for the Nunchuk and the Classic Controller.
+          if (extension != "Nunchuk" && extension != "Classic")
+          {
+            for (const InputBinding& binding :
+                 GetControllerBindings(true, extension, true, false, false))
+              values.emplace_back(binding.key, ReadControllerValue(target, binding.key,
+                                                                   binding.default_expression));
+          }
+          WriteControllerValues(target, values);
         }
         else if (index == 3)
           ControllerMappingSettings(true, port, per_game, game, false);
@@ -11198,12 +11227,16 @@ void Launcher::ControllerPortSettings(bool wii, int port, bool per_game, Game* g
         return false;
       },
       [&](int index) {
+        if (per_game && index >= 1)
+          ++index;
         if (index == 1)
         {
           ciface::Switch::SetJoyConLayout(player_number(), ciface::Switch::JoyConLayout::Auto);
           MarkConfigDirty();
           return true;
         }
+        if (inherited())
+          return false;
         const ControllerTarget target = GetControllerTarget(true, port, per_game, game, true);
         if (index == 0)
           return WriteControllerValue(target, "Device", SwitchControllerDevice(port));
@@ -11282,12 +11315,13 @@ void Launcher::GBASettings()
       "Game Boy Advance link", "GBA N uses Switch controller N; most link games need no cartridge",
       [&] {
         const std::string bios = Config::Get(Config::MAIN_GBA_BIOS_PATH);
-        std::vector<Row> rows{{"GBA BIOS", bios.empty() ? File::GetUserPath(F_GBABIOS_IDX) : bios}};
+        std::vector<Row> rows{{"GBA BIOS", bios.empty() ? File::GetUserPath(F_GBABIOS_IDX) : bios,
+                               true, false, false, true, false}};
         for (int port = 0; port < 4; ++port)
         {
           const std::string rom = Config::Get(Config::MAIN_GBA_ROM_PATHS[port]);
           rows.push_back({"GBA " + std::to_string(port + 1) + " cartridge",
-                          rom.empty() ? "None" : rom, true, false, true, true, !rom.empty()});
+                          rom.empty() ? "None" : rom, true, false, false, true, rom.empty()});
         }
         rows.push_back({"Keep saves next to the cartridge",
                         Config::Get(Config::MAIN_GBA_SAVES_IN_ROM_PATH) ? "On" : "Off"});
@@ -11367,7 +11401,8 @@ void Launcher::GBASettings()
         else
           return false;
         return true;
-      });
+      },
+      [](int index) { return index <= 4; });
 }
 
 void Launcher::ControllerSettings(bool per_game, Game* game)
