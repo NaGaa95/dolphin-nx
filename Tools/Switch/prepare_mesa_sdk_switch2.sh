@@ -64,6 +64,8 @@ SDK_SOURCE="${WORK}/${SDK_ROOT}"
 PREPARED="${WORK}/prepared"
 mkdir -p "${PREPARED}"
 cp -a "${SDK_SOURCE}/." "${PREPARED}/"
+# (new file times, so that everything that includes a header is built again)
+find "${PREPARED}" -type f -exec touch {} +
 LIB="${PREPARED}/lib"
 
 for required in \

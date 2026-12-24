@@ -3,15 +3,17 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${DOLPHIN_SWITCH_BUILD_DIR:-${ROOT}/build-switch}"
-MESA_SDK_ZIP="${1:-${DOLPHIN_SWITCH_MESA_SDK_ZIP:-}}"
+# mesa-nx's newest SDK
+DEFAULT_SDK_ZIP="$(printf '%s\n' "${ROOT}"/../mesa-nx/dist/mesa-*-switch-unified-horizon-sdk.zip | sort -V | tail -n 1)"
+MESA_SDK_ZIP="${1:-${DOLPHIN_SWITCH_MESA_SDK_ZIP:-${DEFAULT_SDK_ZIP}}}"
 DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 DEVKITA64="${DEVKITA64:-${DEVKITPRO}/devkitA64}"
 JOBS="${DOLPHIN_SWITCH_JOBS:-18}"
 RELEASE_VERSION="${DOLPHIN_SWITCH_RELEASE_VERSION:-1.2.5}"
 
-if [[ -z "${MESA_SDK_ZIP}" ]]; then
-  echo "Usage: $0 <mesa-switch-unified-sdk.zip>" >&2
-  echo "Alternatively set DOLPHIN_SWITCH_MESA_SDK_ZIP." >&2
+if [[ ! -f "${MESA_SDK_ZIP}" ]]; then
+  echo "Missing: ${MESA_SDK_ZIP}" >&2
+  echo "Usage: $0 [mesa-switch-unified-horizon-sdk.zip]" >&2
   exit 1
 fi
 

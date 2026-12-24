@@ -66,6 +66,8 @@ done
 PREPARED="${WORK}/prepared"
 mkdir -p "${PREPARED}"
 cp -a "${SDK_SOURCE}/." "${PREPARED}/"
+# (new file times, so that everything that includes a header is built again)
+find "${PREPARED}" -type f -exec touch {} +
 
 # Dolphin's Vulkan loader stores entry points in global PFN variables named
 # like Vulkan functions. Resolve Mesa into one object and localize only the

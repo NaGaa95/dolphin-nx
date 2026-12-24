@@ -14,7 +14,9 @@ export PATH="/usr/bin:/bin:${PATH:-}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${DOLPHIN_SWITCH2_BUILD_DIR:-${ROOT}/build-switch2}"
-MESA_SDK_ZIP="${1:-${DOLPHIN_SWITCH2_MESA_SDK_ZIP:-${ROOT}/../mesa-nx/dist/mesa-26.3.1-switch2-horizon-sdk.zip}}"
+# mesa-nx's newest SDK
+DEFAULT_SDK_ZIP="$(printf '%s\n' "${ROOT}"/../mesa-nx/dist/mesa-*-switch2-horizon-sdk.zip | sort -V | tail -n 1)"
+MESA_SDK_ZIP="${1:-${DOLPHIN_SWITCH2_MESA_SDK_ZIP:-${DEFAULT_SDK_ZIP}}}"
 DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 DEVKITA64="${DEVKITA64:-${DEVKITPRO}/devkitA64}"
 JOBS="${DOLPHIN_SWITCH2_JOBS:-${DOLPHIN_SWITCH_JOBS:-18}}"
