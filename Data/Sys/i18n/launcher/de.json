@@ -1,8 +1,6 @@
 {
   "Settings": "Einstellungen",
-  "Setting info": "Einstellungsinformationen",
   "Current: ": "Aktuell: ",
-  "Close": "Schließen",
   "Global setting": "Globale Einstellung",
   "Per-game setting": "Spieleinstellung",
   "Setting": "Einstellung",
@@ -133,8 +131,6 @@
   "Opens resolution-independent visual enhancements, filtering, color correction and stereoscopic options.": "Öffnet auflösungsunabhängige visuelle Verbesserungen, Filterung, Farbkorrektur und stereoskopische Optionen.",
   "Opens graphics workarounds that trade accuracy for performance. Dolphin's defaults are recommended for most games.": "Öffnet Grafik-Workarounds, die Genauigkeit gegen Leistung tauschen. Für die meisten Spiele werden Dolphins Standardwerte empfohlen.",
 
-  "Makes LSFG 2x available for the launch. It creates an intermediate display frame between rendered frames, adding smoothness without increasing emulation speed.": "Stellt LSFG 2x für den Start bereit. Zwischen gerenderten Frames wird ein zusätzlicher Anzeigeframe erzeugt, was flüssiger wirkt, ohne die Emulationsgeschwindigkeit zu erhöhen.",
-  "Sets the optical-flow working resolution. Half can retain more motion detail, while Quarter uses less GPU time and memory and is recommended on Switch.": "Legt die Arbeitsauflösung des optischen Flusses fest. Halb kann mehr Bewegungsdetails erhalten, während Viertel weniger GPU-Zeit und Speicher benötigt und auf Switch empfohlen wird.",
   "Uses LSFG's lighter performance-oriented path. Disable it only when testing quality with enough GPU headroom.": "Verwendet den leichteren, leistungsorientierten Pfad von LSFG. Deaktiviere ihn nur, wenn du die Qualität mit genügend GPU-Reserven testest.",
 
   "Smooths polygon edges. MSAA increases GPU and memory cost; SSAA is substantially more expensive because it supersamples the rendered image.": "Glättet Polygonkanten. MSAA erhöht GPU- und Speicheraufwand; SSAA ist wesentlich teurer, da das gerenderte Bild per Supersampling erzeugt wird.",
@@ -181,7 +177,6 @@
 
   "Sets Dolphin's final output volume. It does not change a game's own sound settings.": "Legt Dolphins endgültige Ausgabelautstärke fest. Die eigenen Audioeinstellungen eines Spiels werden nicht verändert.",
   "Selects how Dolphin emulates the console DSP. HLE is faster; LLE is more accurate and can be required by unusual audio software.": "Wählt, wie Dolphin den Konsolen-DSP emuliert. HLE ist schneller; LLE ist genauer und kann für ungewöhnliche Audiosoftware erforderlich sein.",
-  "Sets the target audio latency. Lower values respond faster but are more likely to crackle when emulation frame times fluctuate.": "Legt die Ziel-Audiolatenz fest. Niedrigere Werte reagieren schneller, neigen bei schwankenden Emulations-Frame-Zeiten aber eher zu Knacken.",
   "Sets the number of samples buffered by Dolphin's audio mixer. Larger buffers tolerate stalls better but increase audible delay.": "Legt die Anzahl der von Dolphins Audiomixer gepufferten Samples fest. Größere Puffer verkraften Hänger besser, erhöhen aber die hörbare Verzögerung.",
   "Synthesizes short missing sections when audio production falls behind, reducing sharp pops at the cost of exact output.": "Synthetisiert kurze fehlende Abschnitte, wenn die Audioerzeugung zurückfällt. Das reduziert harte Knackser auf Kosten einer exakten Ausgabe.",
   "Keeps audio pitch near normal when emulation speed changes. The time-stretch processing adds a small amount of CPU work and latency.": "Hält die Tonhöhe bei Änderungen der Emulationsgeschwindigkeit nahe am Normalwert. Die Time-Stretch-Verarbeitung verursacht etwas CPU-Arbeit und Latenz.",
@@ -239,7 +234,6 @@
   "Forces the emulated Wii Remote to be treated as upright.": "Erzwingt, dass die emulierte Wii Remote als aufrecht behandelt wird.",
   "Attaches the emulated Wii MotionPlus gyroscope used by games that require or support it.": "Schließt das emulierte Wii-MotionPlus-Gyroskop an, das von Spielen mit entsprechender Anforderung oder Unterstützung genutzt wird.",
   "Uses Switch gyroscope motion to control the emulated Wii infrared pointer.": "Verwendet die Gyroskopbewegung der Switch zur Steuerung des emulierten Wii-Infrarotzeigers.",
-  "Uses the Switch touchscreen as an absolute Wii Remote pointer in handheld mode. Touches outside the rendered game area are ignored.": "Verwendet den Switch-Touchscreen im Handheld-Modus als absoluten Wii-Remote-Zeiger. Berührungen außerhalb des gerenderten Spielbereichs werden ignoriert.",
   "Sets how far the on-screen pointer moves for a given controller rotation.": "Legt fest, wie weit sich der Bildschirmzeiger bei einer bestimmten Controller-Drehung bewegt.",
   "Ignores very small gyroscope rates to reduce cursor drift while the controller is still.": "Ignoriert sehr kleine Gyroskopraten, um Zeigerdrift bei ruhendem Controller zu verringern.",
   "Sets how long the controller must remain still before Dolphin updates its gyroscope bias estimate.": "Legt fest, wie lange der Controller stillliegen muss, bevor Dolphin seine Schätzung der Gyroskopabweichung aktualisiert.",
@@ -315,12 +309,10 @@
   "Back": "Zurück",
   "Info": "Info",
   "Launch": "Starten",
-  "Game Menu": "Spielmenü",
   "Quit": "Beenden",
   "All games": "Alle Spiele",
   "Favorites": "Favoriten",
   "Favorite": "Favorit",
-  "General": "Allgemein",
   "Preview unavailable": "Vorschau nicht verfügbar",
   "Use artwork": "Bild verwenden",
   "Select": "Auswählen",
