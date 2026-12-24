@@ -16,24 +16,14 @@ struct LauncherLanguage
   std::string_view name;
 };
 
-enum class LauncherFontFamily
-{
-  Standard,
-  SimplifiedChinese,
-  TraditionalChinese,
-  Korean,
-};
-
 class Localization
 {
 public:
-  bool SetLanguage(std::string_view preference);
+  void SetLanguage(std::string_view preference);
 
   std::string_view Translate(std::string_view source) const;
-  std::string_view GetPreference() const { return m_preference; }
   std::string_view GetResolvedCode() const { return m_resolved_code; }
   std::string GetDisplayName() const;
-  LauncherFontFamily GetFontFamily() const;
 
   static std::span<const LauncherLanguage> GetLanguages();
   static int FindLanguage(std::string_view code);

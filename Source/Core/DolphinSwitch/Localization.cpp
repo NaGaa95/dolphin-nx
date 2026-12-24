@@ -32,8 +32,8 @@ constexpr std::array<LauncherLanguage, 9> LANGUAGES = {{{"system", "System"},
                                                         {"es", "Español"},
                                                         {"it", "Italiano"},
                                                         {"pt", "Português"},
-                                                        {"zh-CN", "Chinese (Simplified)"},
-                                                        {"zh-TW", "Chinese (Traditional)"}}};
+                                                        {"zh-CN", "简体中文"},
+                                                        {"zh-TW", "繁體中文"}}};
 
 struct LauncherTranslation
 {
@@ -1296,7 +1296,7 @@ int Localization::FindLanguage(std::string_view code)
   return 0;
 }
 
-bool Localization::SetLanguage(std::string_view preference)
+void Localization::SetLanguage(std::string_view preference)
 {
   int language_index = FindLanguage(preference);
   m_preference = std::string(LANGUAGES[language_index].code);
@@ -1310,7 +1310,6 @@ bool Localization::SetLanguage(std::string_view preference)
   AddLauncherTranslations();
   LoadJsonOverrides("romfs:/i18n/launcher/" + m_resolved_code + ".json");
   LoadJsonOverrides("sdmc:/switch/dolphin/i18n/" + m_resolved_code + ".json");
-  return true;
 }
 
 std::string_view Localization::Translate(std::string_view source) const
@@ -1326,17 +1325,6 @@ std::string Localization::GetDisplayName() const
   if (m_preference != "system")
     return std::string(resolved_name);
   return std::string(Translate("System")) + " (" + std::string(resolved_name) + ")";
-}
-
-LauncherFontFamily Localization::GetFontFamily() const
-{
-  if (m_resolved_code == "zh-CN")
-    return LauncherFontFamily::SimplifiedChinese;
-  if (m_resolved_code == "zh-TW")
-    return LauncherFontFamily::TraditionalChinese;
-  if (m_resolved_code == "ko")
-    return LauncherFontFamily::Korean;
-  return LauncherFontFamily::Standard;
 }
 
 void Localization::LoadMoCatalog(const std::string& path)

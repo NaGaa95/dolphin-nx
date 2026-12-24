@@ -14,7 +14,6 @@ struct SystemLanguageDefaults
 {
   DiscIO::Language wii_language = DiscIO::Language::English;
   int gamecube_language = 0;
-  std::string display_name = "English";
   std::string locale = "en-US";
 };
 

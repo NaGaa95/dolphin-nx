@@ -27,7 +27,7 @@ struct LaunchRequest
 std::optional<LaunchRequest> RunLauncher(std::string startup_message = {},
                                          std::string launcher_path = {});
 
-bool RunAppletInstaller(std::string launcher_path = {});
+bool RunAppletInstaller();
 
 bool LaunchEmbeddedRuntime(const std::string& launcher_path, const LaunchRequest& request,
                            std::string* error);

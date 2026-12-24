@@ -26,41 +26,39 @@ SystemLanguageDefaults MapLanguage(SetLanguage language)
   switch (language)
   {
   case SetLanguage_JA:
-    return {Language::Japanese, 0, "Japanese", "ja-JP"};
+    return {Language::Japanese, 0, "ja-JP"};
   case SetLanguage_ENUS:
-    return {Language::English, 0, "English (United States)", "en-US"};
+    return {Language::English, 0, "en-US"};
   case SetLanguage_FR:
-    return {Language::French, DiscIO::ToGameCubeLanguage(Language::French), "French", "fr-FR"};
+    return {Language::French, DiscIO::ToGameCubeLanguage(Language::French), "fr-FR"};
   case SetLanguage_DE:
-    return {Language::German, DiscIO::ToGameCubeLanguage(Language::German), "German", "de-DE"};
+    return {Language::German, DiscIO::ToGameCubeLanguage(Language::German), "de-DE"};
   case SetLanguage_IT:
-    return {Language::Italian, DiscIO::ToGameCubeLanguage(Language::Italian), "Italian", "it-IT"};
+    return {Language::Italian, DiscIO::ToGameCubeLanguage(Language::Italian), "it-IT"};
   case SetLanguage_ES:
-    return {Language::Spanish, DiscIO::ToGameCubeLanguage(Language::Spanish), "Spanish", "es-ES"};
+    return {Language::Spanish, DiscIO::ToGameCubeLanguage(Language::Spanish), "es-ES"};
   case SetLanguage_ZHCN:
   case SetLanguage_ZHHANS:
-    return {Language::SimplifiedChinese, 0, "Chinese (Simplified)", "zh-Hans-CN"};
+    return {Language::SimplifiedChinese, 0, "zh-Hans-CN"};
   case SetLanguage_KO:
-    return {Language::Korean, 0, "Korean", "ko-KR"};
+    return {Language::Korean, 0, "ko-KR"};
   case SetLanguage_NL:
-    return {Language::Dutch, DiscIO::ToGameCubeLanguage(Language::Dutch), "Dutch", "nl-NL"};
+    return {Language::Dutch, DiscIO::ToGameCubeLanguage(Language::Dutch), "nl-NL"};
   case SetLanguage_PT:
-    return {Language::English, 0, "Portuguese", "pt-PT"};
+    return {Language::English, 0, "pt-PT"};
   case SetLanguage_RU:
-    return {Language::English, 0, "Russian", "ru-RU"};
+    return {Language::English, 0, "ru-RU"};
   case SetLanguage_ZHTW:
   case SetLanguage_ZHHANT:
-    return {Language::TraditionalChinese, 0, "Chinese (Traditional)", "zh-Hant-TW"};
+    return {Language::TraditionalChinese, 0, "zh-Hant-TW"};
   case SetLanguage_ENGB:
-    return {Language::English, 0, "English (United Kingdom)", "en-GB"};
+    return {Language::English, 0, "en-GB"};
   case SetLanguage_FRCA:
-    return {Language::French, DiscIO::ToGameCubeLanguage(Language::French), "French (Canada)",
-            "fr-CA"};
+    return {Language::French, DiscIO::ToGameCubeLanguage(Language::French), "fr-CA"};
   case SetLanguage_ES419:
-    return {Language::Spanish, DiscIO::ToGameCubeLanguage(Language::Spanish),
-            "Spanish (Latin America)", "es-419"};
+    return {Language::Spanish, DiscIO::ToGameCubeLanguage(Language::Spanish), "es-419"};
   case SetLanguage_PTBR:
-    return {Language::English, 0, "Portuguese (Brazil)", "pt-BR"};
+    return {Language::English, 0, "pt-BR"};
   case SetLanguage_Total:
     break;
   }

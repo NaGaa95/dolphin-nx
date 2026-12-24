@@ -534,9 +534,9 @@ NcaEntry create_program_nca(u64 tid, const u8 *key, const FileEntries &exefs)
 {
     BufHelper buf;
     nca::Header h{};
-	buf.write(&h, sizeof(h));
-	write_nca_pfs0(h, 0, exefs, PFS0_EXEFS_HASH_BLOCK_SIZE, buf);
-	write_nca_header_encrypted(h, tid, key, nca::ContentType_Program, buf);
+    buf.write(&h, sizeof(h));
+    write_nca_pfs0(h, 0, exefs, PFS0_EXEFS_HASH_BLOCK_SIZE, buf);
+    write_nca_header_encrypted(h, tid, key, nca::ContentType_Program, buf);
     return {buf, NcmContentType_Program};
 }
 
@@ -756,8 +756,7 @@ void copy_nacp_text(char *destination, size_t destination_size, const std::strin
 
 void patch_nacp(NacpStruct &nacp, const std::string &name, const std::string &author, u64 tid)
 {
-    // Keep the template display version. An empty author preserves the template metadata, which
-    // is used by the launcher-only shortcut; per-game shortcuts may override it in the wizard.
+    // (an empty author keeps the template's)
     for (auto &lang : nacp.lang) {
         if (!name.empty())
             copy_nacp_text(lang.name, sizeof(lang.name), name);
@@ -1331,8 +1330,7 @@ void removeOrphanedContent(NcmStorageId storageId,
         return;
     }
 
-    // Check each candidate immediately before deletion. The new metadata is already committed,
-    // and NCM also protects content shared with any other metadata record from being removed.
+    // (each one again right before it's deleted: another title may share it)
     for (const auto &contentId : contentIds) {
         bool orphaned = false;
         if (R_FAILED(ncmContentMetaDatabaseLookupOrphanContent(
@@ -1538,14 +1536,11 @@ void removeLegacyForwarder(NcmStorageId storageId, u64 currentTid,
         return;
     Result rc = snapshotContentMeta(database, key, backup);
     ncmContentMetaDatabaseClose(&database);
-    // Do not mutate an incomplete/stale installation: without the old CNMT snapshot there is no
-    // safe way to reconstruct its HOME record if a later step fails.
+    // (without this copy an old shortcut could not be put back)
     if (R_FAILED(rc) || !backup.existed)
         return;
 
-    // Remove HOME's record first, while all metadata/content it references is still valid. A crash
-    // here merely leaves an unlisted but intact old install; removing CNMT first would leave HOME
-    // pointing at missing metadata.
+    // HOME's record first: the other way round a crash would leave it pointing at nothing.
     const Result deleteResult = nsDeleteApplicationEntity(legacy.tid);
     if (R_FAILED(deleteResult))
         return;
@@ -1612,8 +1607,8 @@ Result install_forwarder(const std::string &launch_arguments,
         nroPath.size() + args.size() + 2 > 2046)
         return kForwarderIoError;
 
-    // The launch arguments contain mutable filesystem paths. Hashing a persistent library ID
-    // lets recreation replace the same title after an ISO rename or umsN: renumbering.
+    // The library ID and not the path: a shortcut made again replaces the old one when the game
+    // was moved.
     const std::string hashSource = stable_id.empty()
         ? nroPath + launcherArgument + " " + launch_arguments
         : "dolphin-forwarder:" + stable_id;
@@ -1759,8 +1754,8 @@ static bool CreateImpl(const std::string &launchArguments, const std::string &st
 {
     if (err && errSize) err[0] = '\0';
 
-	std::vector<u8> nso, npdm, nacpRaw, iconJpeg;
-	if (!readFile("romfs:/fwd/hbl.nso", nso) || !readFile("romfs:/fwd/hbl.npdm", npdm) ||
+    std::vector<u8> nso, npdm, nacpRaw, iconJpeg;
+    if (!readFile("romfs:/fwd/hbl.nso", nso) || !readFile("romfs:/fwd/hbl.npdm", npdm) ||
         !readFile("romfs:/fwd/default.nacp", nacpRaw) || nacpRaw.size() < sizeof(NacpStruct)) {
         if (err && errSize) snprintf(err, errSize, "Forwarder assets missing.");
         return false;

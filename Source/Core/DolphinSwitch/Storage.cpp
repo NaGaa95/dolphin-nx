@@ -916,8 +916,7 @@ ssize_t SmbWrite(_reent* reent, void* state, const char* input, std::size_t leng
     return Fail(reent, -synchronized);
   if (length > 0 && (file->flags & O_APPEND) != 0)
   {
-    // libsmb2 has no O_APPEND: seek to the end on every write, so a reconnect or another writer
-    // cannot turn an append into an overwrite.
+    // (libsmb2 has no O_APPEND)
     std::uint64_t end_position = 0;
     const std::int64_t seek_result =
         smb2_lseek(file->mount->context, file->handle, 0, SEEK_END, &end_position);

@@ -91,10 +91,6 @@
 #include "VideoCommon/PostProcessing.h"
 #include "VideoCommon/VideoConfig.h"
 
-#ifdef __SWITCH2__
-#include "Common/nx2_platform.h"
-#endif
-
 namespace DolphinSwitch
 {
 namespace
@@ -820,8 +816,7 @@ bool IsUsbStoragePath(const std::string& path)
 
 std::string UnavailableUsbSourcePath(std::string_view id, std::string_view relative)
 {
-  // A disconnected source must not keep its umsN: alias, which another drive may get meanwhile:
-  // this unique placeholder stands in until its volume is back.
+  // (another drive may get its umsN: alias meanwhile)
   std::string path = "usbsource:" + std::string(id);
   if (!relative.empty())
     path = JoinPath(path, relative);
@@ -876,17 +871,6 @@ void WalkGamePaths(std::string root, const std::atomic_bool& cancel,
         found(JoinPath(folder, entry.name));
     }
   }
-}
-
-bool IsFilesystemRoot(const std::string& input)
-{
-  const std::string path = NormalizePath(input);
-  if (path.empty() || path == "/")
-    return true;
-  const std::size_t colon = path.find(':');
-  if (colon == std::string::npos)
-    return false;
-  return std::ranges::all_of(path.substr(colon + 1), [](char value) { return value == '/'; });
 }
 
 bool ValidEntryName(std::string_view name)
@@ -979,13 +963,11 @@ struct Game
   std::shared_ptr<const UICommon::GameFile> metadata;
   std::string path;
   std::string title;
-  // Stable launcher identity: it never contains the path, so it survives a rename or a new umsN:
-  // alias.
+  // Doesn't contain the path, so it survives a rename or a new umsN: alias.
   std::string key;
   std::string legacy_key;
   std::string fingerprint;
-  // Content-insensitive: patched or repacked images of a game keep it, another title at the same
-  // path does not.
+  // The same for patched or repacked images of a game, but not for another title at its path.
   std::string base_identity;
   std::string canonical_path;
   std::string storage_id;
@@ -1000,8 +982,7 @@ struct Game
   bool has_game_config = false;
   bool installed_nand = false;
   bool allow_legacy_path_migration = true;
-  // True when GameFileCache rebuilt this entry (its source or dependencies changed): invalidates
-  // the artwork without hashing the image, which the fingerprint never does.
+  // GameFileCache had to read the file again: the artwork may no longer fit.
   bool metadata_refreshed = false;
   SDL_Texture* cover = nullptr;
   std::uint64_t cover_use = 0;
@@ -1045,14 +1026,11 @@ struct LibraryIdentityRecord
   std::string fingerprint;
   std::string base_identity;
   std::string canonical_path;
-  // Current path, case preserved (forwarders resolve it after a rename); canonical_path is the
-  // mount-independent key.
+  // With its case; canonical_path is the key, whatever the mount.
   std::string current_path;
-  // Earlier paths, only to find forwarders made before stable IDs (bounded, and never launched:
-  // they may hold old umsN: aliases).
+  // Earlier ones, only to find shortcuts made before stable IDs.
   std::vector<std::string> previous_paths;
-  // Another title replaced this record's path: kept for fingerprint recovery, never resolved by
-  // forwarders.
+  // Another title has this path now: kept to recover it, never resolved by shortcuts.
   bool retired = false;
 };
 
@@ -1060,8 +1038,7 @@ constexpr std::size_t MAX_PREVIOUS_LIBRARY_PATHS = 4;
 
 std::string LegacyBaseIdentityFromFingerprint(std::string_view fingerprint)
 {
-  // Older fingerprints were game-id:revision:disc:platform:size:sync-hash: their prefix migrates
-  // them, so a patched image stays the same game.
+  // (older ones are game-id:revision:disc:platform:size:sync-hash)
   std::size_t end = 0;
   for (int separator = 0; separator < 4; ++separator)
   {
@@ -2209,10 +2186,10 @@ private:
   std::string RendererName(const Game* game) const;
   std::string PerGameBoolLabel(const Game& game, std::string_view section, std::string_view key,
                                bool global, bool inverted = false) const;
-  void EditPerGameBool(Game& game, std::string_view title, std::string_view section,
-                       std::string_view key, bool global, int delta,
-                       std::string_view on_label = "On", std::string_view off_label = "Off",
-                       bool inverted = false);
+  bool GameBool(const Game& game, std::string_view section, std::string_view key,
+                bool global) const;
+  void TogglePerGameBool(const Game& game, std::string_view section, std::string_view key,
+                         bool global);
 
   Store m_store;
   Localization m_localization;
@@ -2487,8 +2464,7 @@ bool Launcher::Initialize(bool applet_installer)
   m_font_service_ready = true;
   if (!LoadFonts())
   {
-    // A missing locale font must not stop the launcher; the translations follow the font that
-    // loaded, so Chinese never shows as empty boxes.
+    // Without its font a language would only show empty boxes.
     m_store.Set("Launcher/Language", "en");
     MarkStoreDirty();
     m_localization.SetLanguage("en");
@@ -4126,8 +4102,8 @@ void Launcher::SaveSources()
                                      "usb:" + Lower(binding.first) + "/" + Lower(binding.second);
     if (path.empty() || !identities.insert(identity).second || normalized_sources.size() >= 16)
       continue;
-    // The map is keyed by path: a source whose alias another record holds for now keeps its
-    // placeholder instead of overwriting either.
+    // (the map is keyed by path: a source whose alias another one has for now keeps its
+    // placeholder)
     if (!binding.first.empty() && std::ranges::any_of(normalized_sources, [&](const auto& saved) {
           return Lower(saved) == Lower(path);
         }))
@@ -4282,8 +4258,7 @@ void Launcher::RefreshConfiguredUsbSources()
   std::vector<std::pair<std::string, std::string>> stable_bindings(m_sources.size());
   bool changed = false;
 
-  // First take every source's identity, then change the paths: when two drives swap aliases,
-  // updating the path-keyed map in one pass would overwrite B's ums0 with A's before B is read.
+  // First every source's identity, then the paths: two drives may have swapped their aliases.
   for (std::size_t index = 0; index < m_sources.size(); ++index)
   {
     const std::string path = NormalizePath(m_sources[index]);
@@ -4337,8 +4312,7 @@ void Launcher::RefreshConfiguredUsbSources()
     }
   }
 
-  // Then resolve every identity against the same USB snapshot and swap in the new sources and map;
-  // a duplicate alias gets a placeholder, so both records survive.
+  // (a second source at a path that is taken gets a placeholder)
   std::vector<std::string> refreshed_sources;
   refreshed_sources.reserve(m_sources.size());
   std::unordered_map<std::string, std::pair<std::string, std::string>> refreshed_bindings;
@@ -4529,8 +4503,7 @@ std::string Launcher::GameFingerprint(const UICommon::GameFile& metadata) const
 
 std::string Launcher::GameBaseIdentity(const UICommon::GameFile& metadata) const
 {
-  // The title ID tells WADs apart, platform/disc/revision the discs and revisions. Nothing a patch
-  // changes (name, size, time, content hash), as with BetterWW.
+  // Nothing that a patch changes: name, size, time, content.
   if (metadata.GetGameID().empty() && metadata.GetTitleID() == 0)
     return "v2-anonymous:" + Hex64(HashPath(GameFingerprint(metadata)));
   return "v2:" + metadata.GetGameID() + ":" + Hex64(metadata.GetTitleID()) + ":" +
@@ -4547,8 +4520,7 @@ bool Launcher::AssignStableIdentity(Game* game)
       return record.base_identity == game->base_identity;
     if (game->base_identity.starts_with("v2-anonymous:"))
       return record.fingerprint == game->fingerprint;
-    // Records from 1.0.3 and earlier did not persist BaseIdentity. Their fingerprint contains the
-    // same platform/disc/revision tuple, so migrate it once and never accept path alone.
+    // Records of 1.0.3 and earlier have no BaseIdentity, but their fingerprint starts with it.
     const std::string record_legacy = LegacyBaseIdentityFromFingerprint(record.fingerprint);
     return !legacy_base.empty() && record_legacy == legacy_base;
   };
@@ -4565,9 +4537,8 @@ bool Launcher::AssignStableIdentity(Game* game)
       match = &record;
       break;
     }
-    // Another title now has this path: it gets none of the record's settings, controls, artwork or
-    // forwarders. The record stays for recovery but is retired, so its forwarder cannot boot the
-    // new title.
+    // Another title has this path now, and gets nothing of the record's. That stays for recovery,
+    // but its shortcut no longer starts.
     game->allow_legacy_path_migration = false;
     RememberPreviousLibraryPath(&record, record.current_path);
     record.current_path.clear();
@@ -4588,9 +4559,8 @@ bool Launcher::AssignStableIdentity(Game* game)
           LibraryIdentityScope(record.canonical_path) != game_scope || !fingerprint_compatible ||
           !base_compatible(record))
         continue;
-      // Live records are reserved without filesystem access; only a fingerprint rename candidate
-      // needs a stat (not one network stat per game at every launch), and identical copies cannot
-      // take each other's IDs.
+      // Records of games that are still there are reserved: an identical copy must not take their
+      // IDs. Only here, for a file that was renamed, is one asked for on the disk.
       if (m_reserved_library_ids.contains(record.id))
       {
         if (LibraryIdentityPathExists(record))
@@ -4783,8 +4753,7 @@ void Launcher::StartGameScan(std::vector<std::string> sources, bool replace)
   else
   {
     m_claimed_library_ids.clear();
-    // The refreshed roots' records stay available for their entries; every other live game is
-    // claimed first, so an identical file from a partial scan cannot take its ID.
+    // The other games are claimed first: an identical file must not take their IDs.
     std::erase_if(m_games, [&](Game& game) {
       if (game.installed_nand)
         return false;
@@ -5060,9 +5029,7 @@ void Launcher::StopGameScan()
   if (m_library_scan_thread.joinable())
     m_library_scan_thread.join();
   m_library_scan.reset();
-  // IDs are assigned as results reach the UI, and a scan can be cancelled (a launch, a storage
-  // edit, exit): save the published records, so settings and shortcuts never name an identity that
-  // only existed in memory.
+  // Also what a cancelled scan has assigned: settings and shortcuts may already name it.
   if (m_library_identities_dirty)
   {
     SaveLibraryIdentities();
@@ -5311,8 +5278,6 @@ void Launcher::DrawScrollbar(float x, float y, float height, int top, int visibl
 
 void Launcher::Toast(std::string_view message)
 {
-  // Toasts are translated here, so text passed to the renderer is never taken for a translation
-  // key.
   m_toast = Tr(message);
   m_toast_until = SDL_GetTicks() + 1800;
 }
@@ -6657,12 +6622,8 @@ bool Launcher::SetGameSettings(const Game& game,
 
 void Launcher::InvalidateGameSettingCache(const Game& game) const
 {
-  const std::string path = GameIniPath(game);
-  if (!path.empty())
-    m_game_ini_cache.erase(path);
-  const std::string shared_path = SharedGameIniPath(game);
-  if (!shared_path.empty() && shared_path != path)
-    m_game_ini_cache.erase(shared_path);
+  m_game_ini_cache.erase(GameIniPath(game));
+  m_game_ini_cache.erase(SharedGameIniPath(game));
 }
 
 void Launcher::ClearGameSettings(Game& game)
@@ -6696,39 +6657,26 @@ void Launcher::ClearGameSettings(Game& game)
                   std::array<std::string, 2>{Tools::ResultMessage(result), error}, true);
 }
 
+bool Launcher::GameBool(const Game& game, std::string_view section, std::string_view key,
+                        bool global) const
+{
+  const auto local = GetGameSetting(game, section, key);
+  if (!local)
+    return global;
+  const std::string normalized = Lower(*local);
+  return normalized == "true" || normalized == "1" || normalized == "yes";
+}
+
 std::string Launcher::PerGameBoolLabel(const Game& game, std::string_view section,
                                        std::string_view key, bool global, bool inverted) const
 {
-  const auto local = GetGameSetting(game, section, key);
-  bool value = global;
-  if (local)
-  {
-    const std::string normalized = Lower(*local);
-    value = normalized == "true" || normalized == "1" || normalized == "yes";
-  }
-  if (inverted)
-    value = !value;
-  return value ? "On" : "Off";
+  return GameBool(game, section, key, global) != inverted ? "On" : "Off";
 }
 
-void Launcher::EditPerGameBool(Game& game, std::string_view title, std::string_view section,
-                               std::string_view key, bool global, int delta,
-                               std::string_view on_label, std::string_view off_label, bool inverted)
+void Launcher::TogglePerGameBool(const Game& game, std::string_view section, std::string_view key,
+                                 bool global)
 {
-  const auto local = GetGameSetting(game, section, key);
-  bool value = global;
-  if (local)
-  {
-    const std::string normalized = Lower(*local);
-    value = normalized == "true" || normalized == "1" || normalized == "yes";
-  }
-  if (inverted)
-    value = !value;
-  const std::array<std::string_view, 2> labels = {on_label, off_label};
-  value = SelectChoice(title, labels, value ? 0 : 1, delta) == 0;
-  if (inverted)
-    value = !value;
-  SetGameSetting(game, section, key, value ? "True" : "False");
+  SetGameSetting(game, section, key, GameBool(game, section, key, global) ? "False" : "True");
 }
 
 void Launcher::EmulationSettings(bool per_game, Game* game)
@@ -6859,10 +6807,7 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
               Config::Get(Config::MAIN_FAST_DISC_SPEED), Config::Get(Config::MAIN_MMU)};
           if (per_game)
           {
-            static constexpr std::array<std::string_view, 4> titles = {
-                "Dual Core", "Enable cheats", "Fast disc speed", "MMU emulation"};
-            EditPerGameBool(*game, titles[index - 1], "Core", keys[index - 1], globals[index - 1],
-                            delta);
+            TogglePerGameBool(*game, "Core", keys[index - 1], globals[index - 1]);
           }
           else
           {
@@ -7079,8 +7024,7 @@ void Launcher::AdvancedEmulationSettings(bool per_game, Game* game)
           }
           if (per_game)
           {
-            EditPerGameBool(*game, std::string(BOOL_KEYS[bool_index]), "Core",
-                            BOOL_KEYS[bool_index], globals[bool_index], delta);
+            TogglePerGameBool(*game, "Core", BOOL_KEYS[bool_index], globals[bool_index]);
           }
           else
           {
@@ -7207,7 +7151,6 @@ void Launcher::GraphicsSettings(bool per_game, Game* game)
       const auto iterator = std::ranges::find(values, std::atoi(value->c_str()));
       if (iterator != values.end())
         selected = iterator - values.begin();
-      return std::string(labels[selected]);
     }
     return std::string(labels[selected]);
   };
@@ -7306,8 +7249,7 @@ void Launcher::GraphicsSettings(bool per_game, Game* game)
           const bool global = Config::Get(Config::GFX_SWITCH_GLTHREAD);
           if (per_game)
           {
-            EditPerGameBool(*game, "GLThread", "Video_Settings", "SwitchGLThread", global,
-                            delta);
+            TogglePerGameBool(*game, "Video_Settings", "SwitchGLThread", global);
           }
           else
           {
@@ -7344,7 +7286,7 @@ void Launcher::GraphicsSettings(bool per_game, Game* game)
           const bool global = Config::Get(Config::GFX_VSYNC);
           if (per_game)
           {
-            EditPerGameBool(*game, "VSync", "Video_Hardware", "VSync", global, delta);
+            TogglePerGameBool(*game, "Video_Hardware", "VSync", global);
           }
           else
           {
@@ -7374,10 +7316,8 @@ void Launcher::GraphicsSettings(bool per_game, Game* game)
               Config::Get(Config::GFX_CROP_TO_ASPECT_RATIO), Config::Get(Config::GFX_SHOW_FPS)};
           if (per_game)
           {
-            static constexpr std::array<std::string_view, 3> titles = {
-                "Wait for shaders before starting", "Crop to aspect ratio", "Show FPS"};
-            EditPerGameBool(*game, titles[graphics_index - 5], "Video_Settings",
-                            keys[graphics_index - 5], values[graphics_index - 5], delta);
+            TogglePerGameBool(*game, "Video_Settings", keys[graphics_index - 5],
+                              values[graphics_index - 5]);
           }
           else
           {
@@ -7493,8 +7433,7 @@ void Launcher::TexturePackSettings(bool per_game, Game* game)
         if (index < 0 || index >= static_cast<int>(settings.size()))
           return false;
         if (per_game)
-          EditPerGameBool(*game, labels[index], "Video_Settings", keys[index],
-                          Config::Get(*settings[index]), delta);
+          TogglePerGameBool(*game, "Video_Settings", keys[index], Config::Get(*settings[index]));
         else
         {
           Config::SetBase(*settings[index], !Config::Get(*settings[index]));
@@ -7548,8 +7487,8 @@ void Launcher::GraphicsModSettings(bool per_game, Game* game)
         if (index == 0)
         {
           if (per_game)
-            EditPerGameBool(*game, "Enable graphics mods", "Video_Settings", "EnableMods",
-                            Config::Get(Config::GFX_MODS_ENABLE), delta);
+            TogglePerGameBool(*game, "Video_Settings", "EnableMods",
+                              Config::Get(Config::GFX_MODS_ENABLE));
           else
           {
             Config::SetBase(Config::GFX_MODS_ENABLE, !Config::Get(Config::GFX_MODS_ENABLE));
@@ -7725,68 +7664,38 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
 
         visible_rows.clear();
         std::vector<Row> rows;
+        const auto on_off = [](bool on) { return std::string(on ? "On" : "Off"); };
         const auto push = [&](FgRow id, Row row) {
           visible_rows.push_back(id);
           rows.push_back(std::move(row));
         };
 
         push(FgRow::Enabled,
-             {"LSFG (Vulkan / " DEKO3D_DISPLAY_NAME ")",
-              per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGEnabled",
-                                          Config::Get(Config::GFX_LSFG_ENABLED)) :
-                         std::string(enabled ? "On" : "Off"),
-              ready || enabled});
+             {"LSFG (Vulkan / " DEKO3D_DISPLAY_NAME ")", on_off(enabled), ready || enabled});
         push(FgRow::DllStatus, {"Lossless.dll", installed ? "Installed" : "Missing", false, false,
                                 false, true, true, installed ? ui::GOOD : ui::WARNING});
         if (enabled)
         {
-          push(FgRow::Mode,
-               {"Frame generation mode", std::string(MODE_LABELS[mode]), ready && enabled});
+          push(FgRow::Mode, {"Frame generation mode", std::string(MODE_LABELS[mode]), ready});
           if (mode == 1)
-            push(FgRow::Multiplier, {"Multiplier", std::string(MULT_LABELS[mult]), ready && enabled});
+            push(FgRow::Multiplier, {"Multiplier", std::string(MULT_LABELS[mult]), ready});
           else
-            push(FgRow::TargetFps,
-                 {"Adaptive target", std::string(TARGET_LABELS[target]), ready && enabled});
-          push(FgRow::Flow, {"Flow resolution", std::string(FLOW_LABELS[flow]), ready && enabled});
-          push(FgRow::Performance,
-               {"Performance mode",
-                per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGPerformanceMode",
-                                            Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE)) :
-                           std::string(performance ? "On" : "Off"),
-                ready && enabled});
+            push(FgRow::TargetFps, {"Adaptive target", std::string(TARGET_LABELS[target]), ready});
+          push(FgRow::Flow, {"Flow resolution", std::string(FLOW_LABELS[flow]), ready});
+          push(FgRow::Performance, {"Performance mode", on_off(performance), ready});
 #ifdef __SWITCH2__
-          push(FgRow::Fp16,
-               {"Half precision (FP16)",
-                per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFGFp16",
-                                            Config::Get(Config::GFX_LSFG_FP16)) :
-                           std::string(effective_fp16() ? "On" : "Off"),
-                ready && enabled});
-          push(FgRow::Output120Hz,
-               {"120 Hz Docked Mode",
-                per_game ? PerGameBoolLabel(*game, "Video_Settings", "LSFG120HzOutput",
-                                            Config::Get(Config::GFX_LSFG_120HZ_OUTPUT)) :
-                           std::string(effective_120hz() ? "On" : "Off"),
-                ready && enabled});
+          push(FgRow::Fp16, {"Half precision (FP16)", on_off(effective_fp16()), ready});
+          push(FgRow::Output120Hz, {"120 Hz Docked Mode", on_off(effective_120hz()), ready});
 #endif
         }
-        // Independent open MAKO post-processing (works without LSFG / Lossless.dll).
-        push(FgRow::MakoScaler,
-             {"MAKO Scaler",
-              per_game ? PerGameBoolLabel(*game, "Video_Settings", "MakoScaler",
-                                          Config::Get(Config::GFX_MAKO_SCALER)) :
-                         std::string(mako_scaler ? "On" : "Off"),
-              true});
+        // (works without Lossless.dll)
+        push(FgRow::MakoScaler, {"MAKO Scaler", on_off(mako_scaler), true});
         if (mako_scaler)
         {
           push(FgRow::MakoSharpness,
-               {"MAKO Scaler sharpness", std::string(SHARP_LABELS[mako_sharp]), mako_scaler});
+               {"MAKO Scaler sharpness", std::string(SHARP_LABELS[mako_sharp])});
         }
-        push(FgRow::MakoSmaa,
-             {"MAKO SMAA",
-              per_game ? PerGameBoolLabel(*game, "Video_Settings", "MakoSMAA",
-                                          Config::Get(Config::GFX_MAKO_SMAA)) :
-                         std::string(mako_smaa ? "On" : "Off"),
-              true});
+        push(FgRow::MakoSmaa, {"MAKO SMAA", on_off(mako_smaa), true});
         return rows;
       },
       [&](int index, int delta) {
@@ -7797,8 +7706,8 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
         case FgRow::Enabled:
           if (per_game)
           {
-            EditPerGameBool(*game, "LSFG", "Video_Settings", "LSFGEnabled",
-                            Config::Get(Config::GFX_LSFG_ENABLED), delta);
+            TogglePerGameBool(*game, "Video_Settings", "LSFGEnabled",
+                              Config::Get(Config::GFX_LSFG_ENABLED));
             if (effective_enabled())
               SetGameSetting(*game, "Video_Hacks", "SkipDuplicateXFBs", "True");
           }
@@ -7878,8 +7787,8 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
         case FgRow::Performance:
           if (per_game)
           {
-            EditPerGameBool(*game, "LSFG performance mode", "Video_Settings", "LSFGPerformanceMode",
-                            Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE), delta);
+            TogglePerGameBool(*game, "Video_Settings", "LSFGPerformanceMode",
+                              Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE));
           }
           else
           {
@@ -7892,8 +7801,8 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
         case FgRow::Fp16:
           if (per_game)
           {
-            EditPerGameBool(*game, "Half precision (FP16)", "Video_Settings", "LSFGFp16",
-                            Config::Get(Config::GFX_LSFG_FP16), delta);
+            TogglePerGameBool(*game, "Video_Settings", "LSFGFp16",
+                              Config::Get(Config::GFX_LSFG_FP16));
           }
           else
           {
@@ -7904,8 +7813,8 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
         case FgRow::Output120Hz:
           if (per_game)
           {
-            EditPerGameBool(*game, "120 Hz Docked Mode", "Video_Settings", "LSFG120HzOutput",
-                            Config::Get(Config::GFX_LSFG_120HZ_OUTPUT), delta);
+            TogglePerGameBool(*game, "Video_Settings", "LSFG120HzOutput",
+                              Config::Get(Config::GFX_LSFG_120HZ_OUTPUT));
           }
           else
           {
@@ -7918,8 +7827,8 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
         case FgRow::MakoScaler:
           if (per_game)
           {
-            EditPerGameBool(*game, "MAKO Scaler", "Video_Settings", "MakoScaler",
-                            Config::Get(Config::GFX_MAKO_SCALER), delta);
+            TogglePerGameBool(*game, "Video_Settings", "MakoScaler",
+                              Config::Get(Config::GFX_MAKO_SCALER));
           }
           else
           {
@@ -7948,8 +7857,8 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
         case FgRow::MakoSmaa:
           if (per_game)
           {
-            EditPerGameBool(*game, "MAKO SMAA", "Video_Settings", "MakoSMAA",
-                            Config::Get(Config::GFX_MAKO_SMAA), delta);
+            TogglePerGameBool(*game, "Video_Settings", "MakoSMAA",
+                              Config::Get(Config::GFX_MAKO_SMAA));
           }
           else
           {
@@ -8518,11 +8427,6 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
           static constexpr std::array<std::string_view, 7> KEYS = {
               "EFBScaledCopy",  "EnablePixelLighting", "wideScreenHack",          "DisableFog",
               "ForceTrueColor", "DisableCopyFilter",   "ArbitraryMipmapDetection"};
-          static constexpr std::array<std::string_view, 7> TITLES = {
-              "Scaled EFB copy",           "Per-pixel lighting",
-              "Widescreen hack",           "Disable fog",
-              "Force 24-bit color",        "Disable copy filter",
-              "Arbitrary mipmap detection"};
           const std::array<const Config::Info<bool>*, 7> infos = {
               &Config::GFX_HACK_COPY_EFB_SCALED,
               &Config::GFX_ENABLE_PIXEL_LIGHTING,
@@ -8534,7 +8438,7 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
           const int item = index - 4;
           const bool global = Config::Get(*infos[item]);
           if (per_game)
-            EditPerGameBool(*game, TITLES[item], SECTIONS[item], KEYS[item], global, delta);
+            TogglePerGameBool(*game, SECTIONS[item], KEYS[item], global);
           else
           {
             Config::SetBase(*infos[item], !global);
@@ -8549,7 +8453,7 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
           const std::string_view key = color_space ? "CorrectColorSpace" : "CorrectGamma";
           const bool global = Config::Get(info);
           if (per_game)
-            EditPerGameBool(*game, key, "Graphics.ColorCorrection", key, global, delta);
+            TogglePerGameBool(*game, "Graphics.ColorCorrection", key, global);
           else
           {
             Config::SetBase(info, !global);
@@ -8591,8 +8495,7 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
         {
           const bool global = Config::Get(Config::GFX_CC_SDR_DISPLAY_GAMMA_SRGB);
           if (per_game)
-            EditPerGameBool(*game, "Display gamma", "Graphics.ColorCorrection",
-                            "SDRDisplayGammaSRGB", global, delta, "sRGB", "Custom");
+            TogglePerGameBool(*game, "Graphics.ColorCorrection", "SDRDisplayGammaSRGB", global);
           else
           {
             Config::SetBase(Config::GFX_CC_SDR_DISPLAY_GAMMA_SRGB, !global);
@@ -8607,8 +8510,7 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
         {
           const bool global = Config::Get(Config::GFX_ENHANCE_HDR_OUTPUT);
           if (per_game)
-            EditPerGameBool(*game, "HDR post-processing", "Video_Enhancements", "HDROutput", global,
-                            delta);
+            TogglePerGameBool(*game, "Video_Enhancements", "HDROutput", global);
           else
           {
             Config::SetBase(Config::GFX_ENHANCE_HDR_OUTPUT, !global);
@@ -8663,8 +8565,7 @@ void Launcher::GraphicsEnhancementsSettings(bool per_game, Game* game)
           const std::string_view key = swap ? "StereoSwapEyes" : "StereoPerEyeResolutionFull";
           const bool global = Config::Get(info);
           if (per_game)
-            EditPerGameBool(*game, swap ? "Swap stereo eyes" : "Full resolution per eye",
-                            "Video_Stereoscopy", key, global, delta);
+            TogglePerGameBool(*game, "Video_Stereoscopy", key, global);
           else
           {
             Config::SetBase(info, !global);
@@ -8962,8 +8863,7 @@ void Launcher::GraphicsHacksSettings(bool per_game, Game* game)
         const bool global = global_value(setting);
         if (per_game)
         {
-          EditPerGameBool(*game, setting.label, setting.section, setting.key, global, delta, "On",
-                          "Off", setting.inverted);
+          TogglePerGameBool(*game, setting.section, setting.key, global);
         }
         else if (setting.info == &Config::GFX_HACK_VI_SKIP)
         {
@@ -9116,8 +9016,7 @@ void Launcher::AudioSettings(bool per_game, Game* game)
         {
           const bool global = Config::Get(Config::MAIN_DSP_HLE);
           if (per_game)
-            EditPerGameBool(*game, "DSP emulation", "Core", "DSPHLE", global, delta,
-                            "HLE (recommended)", "LLE");
+            TogglePerGameBool(*game, "Core", "DSPHLE", global);
           else
           {
             Config::SetBase(Config::MAIN_DSP_HLE, !global);
@@ -9139,10 +9038,7 @@ void Launcher::AudioSettings(bool per_game, Game* game)
           const bool global = Config::Get(*infos[boolean_index]);
           if (per_game)
           {
-            static constexpr std::array<std::string_view, 3> titles = {
-                "Fill audio gaps", "Preserve pitch", "Mute when disabling speed limit"};
-            EditPerGameBool(*game, titles[boolean_index], sections[boolean_index],
-                            keys[boolean_index], global, delta, "On", "Off");
+            TogglePerGameBool(*game, sections[boolean_index], keys[boolean_index], global);
           }
           else
           {
@@ -9374,9 +9270,7 @@ void Launcher::ConsoleSettings(bool per_game, Game* game)
           const int item = index - 2;
           if (per_game)
           {
-            static constexpr std::array<std::string_view, 3> titles = {"Wii widescreen",
-                                                                       "Progressive scan", "PAL60"};
-            EditPerGameBool(*game, titles[item], sections[item], keys[item], globals[item], delta);
+            TogglePerGameBool(*game, sections[item], keys[item], globals[item]);
           }
           else if (item == 0)
             Config::SetBase(Config::SYSCONF_WIDESCREEN, !globals[item]);
@@ -11272,7 +11166,7 @@ void Launcher::GameCubeAdapterSettings(int port, bool per_game, Game* game)
 {
   const std::array<const Config::Info<bool>*, 2> settings = {
       &Config::GetInfoForAdapterRumble(port), &Config::GetInfoForSimulateKonga(port)};
-  const std::array<std::string_view, 2> labels = {"Rumble", "Treat as DK Bongos"};
+  static constexpr std::array<std::string_view, 2> labels = {"Rumble", "Treat as DK Bongos"};
   const std::array<std::string, 2> keys = {"AdapterRumble" + std::to_string(port),
                                            "SimulateKonga" + std::to_string(port)};
   RunRows(
@@ -11291,8 +11185,7 @@ void Launcher::GameCubeAdapterSettings(int port, bool per_game, Game* game)
       },
       [&](int index, int delta) {
         if (per_game)
-          EditPerGameBool(*game, labels[index], "Core", keys[index], Config::Get(*settings[index]),
-                          delta);
+          TogglePerGameBool(*game, "Core", keys[index], Config::Get(*settings[index]));
         else
         {
           Config::SetBase(*settings[index], !Config::Get(*settings[index]));
@@ -11657,8 +11550,8 @@ void Launcher::ControllerSettings(bool per_game, Game* game)
           {
             if (game && game->platform.starts_with("Wii"))
             {
-              EditPerGameBool(*game, "Touchscreen tap presses A", "Core", "SwitchTouchscreenClick",
-                              Config::Get(Config::MAIN_SWITCH_TOUCHSCREEN_CLICK), delta);
+              TogglePerGameBool(*game, "Core", "SwitchTouchscreenClick",
+                                Config::Get(Config::MAIN_SWITCH_TOUCHSCREEN_CLICK));
             }
           }
           else
@@ -11941,8 +11834,7 @@ void Launcher::GameModsSettings(Game* game)
         }
         else if (index == 3)
         {
-          EditPerGameBool(*game, "Cheat engine", "Core", "EnableCheats",
-                          Config::Get(Config::MAIN_ENABLE_CHEATS), delta, "Enabled", "Disabled");
+          TogglePerGameBool(*game, "Core", "EnableCheats", Config::Get(Config::MAIN_ENABLE_CHEATS));
         }
         else if (index >= 5 && index - 5 < static_cast<int>(mods.size()))
         {
@@ -13270,8 +13162,7 @@ void Launcher::CreateHomeShortcut(Game* game)
           std::ranges::find(m_library_identities, game->key, &LibraryIdentityRecord::id);
       if (identity != m_library_identities.end())
         legacy_game_paths = identity->previous_paths;
-      // Save the record before installing the shortcut that depends on it: a crash cannot leave a
-      // shortcut naming an identity that only existed in memory.
+      // (the record first: the shortcut names it)
       if (m_library_identities_dirty)
         SaveLibraryIdentities();
       FlushPendingSaves();
@@ -16605,10 +16496,8 @@ bool LaunchEmbeddedRuntime(const std::string& launcher_path, const LaunchRequest
   return launcher.LaunchEmbeddedRuntime(launcher_path, request, error);
 }
 
-bool RunAppletInstaller(std::string launcher_path)
+bool RunAppletInstaller()
 {
-  if (!launcher_path.empty())
-    Forwarder::SetSelfPath(std::move(launcher_path));
   Launcher launcher({}, {});
   return launcher.RunAppletInstaller();
 }
@@ -16758,8 +16647,7 @@ bool ResolveLibraryLaunchPath(std::string_view library_id, const std::string& fa
     }
   }
 
-  // A stable shortcut never falls back to its embedded path when the ID is invalid, missing or
-  // retired: its umsN: alias may belong to another drive now.
+  // Its own path can belong to another drive now (umsN: aliases change).
   if (!library_id.empty() && (!valid_id || !record_found || retired))
     return false;
 
@@ -16771,8 +16659,7 @@ bool ResolveLibraryLaunchPath(std::string_view library_id, const std::string& fa
     std::string relative =
         slash == std::string::npos ? std::string{} : canonical_path.substr(slash + 1);
 
-    // CurrentPath keeps the case, the canonical identity does not: reuse its path under the old
-    // umsN: root when the relative name matches.
+    // (with its case, which canonical_path has lost)
     const std::size_t current_colon = current_path.find(':');
     if (current_colon != std::string::npos)
     {
@@ -16783,8 +16670,7 @@ bool ResolveLibraryLaunchPath(std::string_view library_id, const std::string& fa
         relative = std::move(current_relative);
     }
 
-    // No fallback to the embedded umsN: alias when the volume is known: another disk can inherit
-    // it, with a file of the same name.
+    // Not at the shortcut's umsN: alias: that can be another drive now.
     if (volume_id.empty() || relative.starts_with('/') ||
         relative.find("../") != std::string::npos || relative == ".." || !Storage::InitializeUsb())
       return false;
@@ -16836,8 +16722,7 @@ bool ResolveLibraryLaunchPath(std::string_view library_id, const std::string& fa
     return PathAtOrBelow(candidate, root) && try_path(candidate);
   }
 
-  // SD paths are stable but can be case-sensitive: the current path first, then records from before
-  // CurrentPath.
+  // (records from before CurrentPath only have the lower-case one)
   if (try_path(current_path) || try_path(canonical_path))
     return true;
   return try_path(fallback_path);

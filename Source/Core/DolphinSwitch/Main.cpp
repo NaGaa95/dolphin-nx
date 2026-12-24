@@ -1823,8 +1823,7 @@ int main(int argc, char** argv)
   File::SetSysDirectory("romfs:");
   UICommon::SetUserDirectory("sdmc:/switch/dolphin");
   (void)File::CreateDirs(File::GetUserPath(D_CONFIG_IDX));
-  // The SDL launcher must remain single-threaded. A game can temporarily
-  // override these defaults through its graphics settings.
+  // No glthread in the launcher.
   setenv("MESA_SWITCH_GLTHREAD", "0", 1);
   setenv("MESA_SWITCH_GL_DRIVER", "nvc0", 1);
   if (!self_path.empty())

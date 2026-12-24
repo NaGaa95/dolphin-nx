@@ -1,9 +1,8 @@
 // Copyright 2026 Dolphin Emulator Project
 // SPDX-License-Identifier: MPL-2.0
 
-// The Switch 2 build's Forwarder (Forwarder.h): HOME menu shortcuts are not available there. Installing one needs
-// ns, ncm and spl, which kaiHEN does not provide to homebrew, and a forwarder title would boot without kaiHEN anyway.
-// Every call fails with a message the launcher shows; nothing touches the system's services.
+// Without HOME Menu shortcuts: kaiHEN gives homebrew no ns, ncm or spl. Every call fails with a
+// message.
 
 #include "DolphinSwitch/Forwarder.h"
 
@@ -18,8 +17,6 @@ namespace DolphinSwitch::Forwarder
 {
 namespace
 {
-std::string s_self_path;
-
 bool Refuse(char* error, std::size_t error_size)
 {
   if (error && error_size)
@@ -28,9 +25,8 @@ bool Refuse(char* error, std::size_t error_size)
 }
 }  // namespace
 
-void SetSelfPath(std::string path)
+void SetSelfPath(std::string)
 {
-  s_self_path = std::move(path);
 }
 
 bool CreateLauncher(char* error, std::size_t error_size)
