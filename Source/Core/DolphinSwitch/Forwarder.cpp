@@ -3,6 +3,7 @@
 
 #include "DolphinSwitch/Forwarder.h"
 #include "DolphinSwitch/ForwarderStructs.h"
+#include "DolphinSwitch/ui_image.h"
 
 #include <cstdio>
 #include <cstring>
@@ -20,7 +21,6 @@
 
 #include <switch.h>
 #include <SDL2/SDL.h>
-#include <SDL2/SDL_image.h>
 #include <turbojpeg.h>
 
 namespace DolphinSwitch::Forwarder
@@ -812,14 +812,8 @@ bool readFile(const std::string &path, std::vector<u8> &out)
 
 bool makeNacpIcon(const std::string &src, std::vector<u8> &out)
 {
-    SDL_Surface *img = IMG_Load(src.c_str());
-    if (!img) return false;
-    SDL_Surface *rgb = SDL_CreateRGBSurfaceWithFormat(0, 256, 256, 24, SDL_PIXELFORMAT_RGB24);
-    if (!rgb) { SDL_FreeSurface(img); return false; }
-    SDL_FillRect(rgb, nullptr, 0);
-    SDL_Rect d{0, 0, 256, 256};
-    SDL_BlitScaled(img, nullptr, rgb, &d);
-    SDL_FreeSurface(img);
+    SDL_Surface *rgb = ui::HomeMenuIcon(src);
+    if (!rgb) return false;
 
     tjhandle tj = tjInitCompress();
     if (!tj) { SDL_FreeSurface(rgb); return false; }

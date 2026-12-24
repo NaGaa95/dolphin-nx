@@ -136,7 +136,9 @@ enum class GameAction
   Settings,
   Favorite,
   Cover,
+#ifndef __SWITCH2__
   Shortcut,
+#endif
   Rename,
   Content,
   Shaders,
@@ -2141,8 +2143,10 @@ private:
   void AchievementSettings();
   void NetworkSettings();
   void GameCubeNetworkSettings();
+#ifndef __SWITCH2__
   void CreateHomeShortcut(Game* game);
   bool ChooseForwarderIcon(Game* game, std::string* output_path);
+#endif
   ControllerTarget GetControllerTarget(bool wii, int port, bool per_game, Game* game, bool create);
   std::vector<InputBinding> GetControllerBindings(bool wii, std::string_view extension,
                                                   bool extension_only, bool triforce,
@@ -13074,6 +13078,7 @@ void Launcher::ExtractCertificatesFromNAND()
   }
 }
 
+#ifndef __SWITCH2__
 bool Launcher::ChooseForwarderIcon(Game* game, std::string* output_path)
 {
   if (!game || !output_path)
@@ -13229,13 +13234,6 @@ bool Launcher::ChooseForwarderIcon(Game* game, std::string* output_path)
 
 void Launcher::CreateHomeShortcut(Game* game)
 {
-  if (!game)
-    return;
-#ifdef __SWITCH2__
-  // Installing a forwarder needs ns/ncm/spl, which kaiHEN does not provide (ForwarderSwitch2.cpp).
-  Toast("HOME menu shortcuts are not available on the Switch 2.");
-  return;
-#endif
   constexpr int icon_size = 260;
   const SDL_FRect content = ContentPanel();
   const SDL_FRect icon_panel{ui::Margin(), ui::TOP, 300, 300};
@@ -13394,6 +13392,8 @@ void Launcher::CreateHomeShortcut(Game* game)
   if (icon)
     SDL_DestroyTexture(icon);
 }
+
+#endif
 
 std::string Launcher::InstalledReleaseTag() const
 {
@@ -15780,13 +15780,16 @@ std::vector<ui::Tile> Launcher::GameMenuTiles(const Game& game) const
        Tr(game.has_game_config ? "This game" : "Global settings")},
       {ui::Icon::Star, ui::ORANGE, Tr("Favorite"), Tr(favorite ? "On" : "Off"), favorite},
       {ui::Icon::Image, ui::VIOLET, Tr("Cover settings"), {}},
+#ifndef __SWITCH2__
       {ui::Icon::Home, ui::GREEN, Tr("Create HOME shortcut"), {}},
+#endif
       {ui::Icon::Edit, ui::INK, Tr("Rename game"), {}},
       {ui::Icon::Disc, ui::INK, Tr("Manage installed content"), {}},
       {ui::Icon::Broom, ui::INK, Tr("Clear shader caches"), {}},
       {ui::Icon::Reset, ui::INK, Tr("Clear game settings"), {}},
-      {ui::Icon::Check, ui::INK,
-       Tr(StartsWithDefaultIso(game)                        ? "Default ISO" :
+      {ui::Icon::Check,
+       ui::INK,
+       Tr(StartsWithDefaultIso(game)                         ? "Default ISO" :
           game.path == Config::Get(Config::MAIN_DEFAULT_ISO) ? "Remove as default ISO" :
                                                                "Set as default ISO"),
        {}},
@@ -15969,10 +15972,12 @@ void Launcher::PerGameMenu(Game* game, bool* launch, bool* rescan)
       {
         CoverSettings(game);
       }
+#ifndef __SWITCH2__
       else if (action == GameAction::Shortcut)
       {
         CreateHomeShortcut(game);
       }
+#endif
       else if (action == GameAction::Content)
       {
         InstalledContentManager();
