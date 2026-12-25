@@ -1676,15 +1676,6 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
     if (operation_mode_generation != handled_operation_mode_generation)
     {
       handled_operation_mode_generation = operation_mode_generation;
-#if defined(__SWITCH2__)
-      // (handled above: libounce resized the default window for the new mode)
-#elif defined(HAS_DEKO3D)
-      const bool now_docked = appletGetOperationMode() == AppletOperationMode_Console;
-      const u32 new_width = now_docked ? 1920 : 1280;
-      const u32 new_height = now_docked ? 1080 : 720;
-      (void)nwindowSetDimensions(window, new_width, new_height);
-      (void)nwindowSetCrop(window, 0, 0, new_width, new_height);
-#endif
       if (g_presenter)
       {
         g_presenter->ResizeSurface();
