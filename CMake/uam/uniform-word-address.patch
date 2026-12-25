@@ -1,0 +1,86 @@
+--- a/mesa-imported/codegen/nv50_ir_peephole.cpp
++++ b/mesa-imported/codegen/nv50_ir_peephole.cpp
+@@ -2387,10 +2387,61 @@ private:
+    void handleADD(Instruction *);
+    void handleMULMAD(Instruction *);
+    bool tryADDToSHLADD(Instruction *);
++   void handleSHLADD(Instruction *);
+ 
+    BuildUtil bld;
+ };
+ 
++// v is x op constant: x
++static Value *
++getOperandWith(Value *v, operation op, uint32_t constant)
++{
++   ImmediateValue imm;
++   Instruction *i = v->defs.size() == 1 ? v->getInsn() : NULL;
++   if (!i || i->op != op || i->getPredicate() || i->subOp || i->src(0).mod ||
++       typeSizeof(i->dType) != 4 || i->src(0).getFile() != FILE_GPR ||
++       !i->src(1).getImmediate(imm) || imm.reg.data.u32 != constant)
++      return NULL;
++   return i->getSrc(0);
++}
++
++// The address of a word in an array of vectors, when the vector and the place
++// of the word in it come from the same index:
++// ((x >> 2) << 4) + ((x & 3) << 2) is x << 2
++// ((x >> 4) << 4) + (((x >> 2) & 3) << 2) is x & ~3
++void
++LateAlgebraicOpt::handleSHLADD(Instruction *i)
++{
++   ImmediateValue imm;
++   if (i->saturate || i->usesFlags() || i->src(0).mod || i->src(2).mod ||
++       i->src(0).getFile() != FILE_GPR || i->src(2).getFile() != FILE_GPR ||
++       !i->src(1).getImmediate(imm) || imm.reg.data.u32 != 4)
++      return;
++
++   Value *word = getOperandWith(i->getSrc(2), OP_SHL, 2);
++   if (word)
++      word = getOperandWith(word, OP_AND, 3);
++   if (!word)
++      return;
++
++   Value *x = getOperandWith(i->getSrc(0), OP_SHR, 2);
++   uint32_t constant = 2;
++   if (x && x == word) {
++      i->op = OP_SHL;
++   } else {
++      x = getOperandWith(i->getSrc(0), OP_SHR, 4);
++      if (!x || x != getOperandWith(word, OP_SHR, 2))
++         return;
++      i->op = OP_AND;
++      constant = ~3;
++   }
++   bld.setPosition(i, false);
++   i->setType(TYPE_U32);
++   i->setSrc(2, NULL);
++   i->setSrc(0, x);
++   i->setSrc(1, bld.mkImm(constant));
++}
++
+ void
+ LateAlgebraicOpt::handleADD(Instruction *add)
+ {
+@@ -2400,8 +2451,9 @@ LateAlgebraicOpt::handleADD(Instruction *add)
+    if (src0->reg.file != FILE_GPR || src1->reg.file != FILE_GPR)
+       return;
+ 
+-   if (prog->getTarget()->isOpSupported(OP_SHLADD, add->dType))
+-      tryADDToSHLADD(add);
++   if (prog->getTarget()->isOpSupported(OP_SHLADD, add->dType) &&
++       tryADDToSHLADD(add))
++      handleSHLADD(add);
+ }
+ 
+ // ADD(SHL(a, b), c) -> SHLADD(a, b, c)
+@@ -2502,6 +2554,9 @@ LateAlgebraicOpt::visit(Instruction *i)
+    case OP_ADD:
+       handleADD(i);
+       break;
++   case OP_SHLADD:
++      handleSHLADD(i);
++      break;
+    case OP_MUL:
+    case OP_MAD:
+    case OP_FMA:

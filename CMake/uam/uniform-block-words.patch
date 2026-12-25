@@ -1,0 +1,56 @@
+--- a/mesa-imported/codegen/nv50_ir_from_tgsi.cpp
++++ b/mesa-imported/codegen/nv50_ir_from_tgsi.cpp
+@@ -419,6 +419,7 @@ static nv50_ir::DataFile translateFile(uint file)
+ {
+    switch (file) {
+    case TGSI_FILE_CONSTANT:        return nv50_ir::FILE_MEMORY_CONST;
++   case TGSI_FILE_CONSTBUF:        return nv50_ir::FILE_MEMORY_CONST;
+    case TGSI_FILE_INPUT:           return nv50_ir::FILE_SHADER_INPUT;
+    case TGSI_FILE_OUTPUT:          return nv50_ir::FILE_SHADER_OUTPUT;
+    case TGSI_FILE_TEMPORARY:       return nv50_ir::FILE_GPR;
+@@ -1656,6 +1657,8 @@ bool Source::scanInstruction(const struct tgsi_full_instruction *inst)
+       case TGSI_OPCODE_ATOMIMAX:
+       case TGSI_OPCODE_ATOMFADD:
+       case TGSI_OPCODE_LOAD:
++         if (insn.getSrc(0).getFile() == TGSI_FILE_CONSTBUF)
++            break;
+          info->io.globalAccess |= (insn.getOpcode() == TGSI_OPCODE_LOAD) ?
+             0x1 : 0x2;
+          break;
+@@ -2731,6 +2734,7 @@ Converter::handleLOAD(Value *dst0[4])
+ 
+    switch (tgsi.getSrc(0).getFile()) {
+    case TGSI_FILE_BUFFER:
++   case TGSI_FILE_CONSTBUF:
+    case TGSI_FILE_MEMORY:
+       for (c = 0; c < 4; ++c) {
+          if (!dst0[c])
+--- a/mesa-imported/state_tracker/st_glsl_to_tgsi.cpp
++++ b/mesa-imported/state_tracker/st_glsl_to_tgsi.cpp
+@@ -2115,6 +2115,26 @@ glsl_to_tgsi_visitor::visit_expression(ir_expression* ir, st_src_reg *op)
+             const_offset_ir->value.u[0] : 0;
+          unsigned const_block = const_uniform_block ?
+             const_uniform_block->value.u[0] + 1 : 1;
++
++         /* The constant file is indexed by whole vectors: a word whose place in
++          * its vector is not a constant is loaded from its byte offset.
++          */
++         if (!const_offset_ir && const_uniform_block && ir->type->is_scalar() &&
++             !glsl_base_type_is_64bit(ir->type->base_type)) {
++            st_src_reg buffer(PROGRAM_CONSTANT, const_block, ir->type->base_type);
++            buffer.has_index2 = true;
++
++            glsl_to_tgsi_instruction *inst =
++               emit_asm(ir, TGSI_OPCODE_LOAD, result_dst, op[1]);
++            add_buffer_to_load_and_stores(inst, &buffer, &this->instructions,
++                                          NULL);
++
++            if (ir->type->is_boolean())
++               emit_asm(ir, TGSI_OPCODE_USNE, result_dst, st_src_reg(result_dst),
++                        st_src_reg_for_int(0));
++            break;
++         }
++
+          st_src_reg index_reg = get_temp(glsl_type::uint_type);
+          st_src_reg cbuf;
+ 

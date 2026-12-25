@@ -25,7 +25,11 @@ namespace
 {
 constexpr u32 DKSH_MAGIC = 0x48534B44;
 constexpr u32 DKSH_CACHE_MAGIC = 0x434B4444;
+#ifdef __SWITCH2__
 constexpr u32 DKSH_CACHE_VERSION = 1;
+#else
+constexpr u32 DKSH_CACHE_VERSION = 2;
+#endif
 
 struct DkshHeader
 {
