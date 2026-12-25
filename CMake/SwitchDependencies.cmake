@@ -128,6 +128,7 @@ if(NOT DOLPHIN_SWITCH2)
     "${CMAKE_SOURCE_DIR}/Tools/Switch/libusbhsfs/0001-add-uasp-transport-hooks.patch"
     "${CMAKE_SOURCE_DIR}/Tools/Switch/libusbhsfs/0002-fallback-to-bot-interface.patch"
     "${CMAKE_SOURCE_DIR}/Tools/Switch/libusbhsfs/0003-cleanup-after-uasp-reset.patch"
+    "${CMAKE_SOURCE_DIR}/Tools/Switch/libusbhsfs/0004-limit-wait-for-exit-event.patch"
   )
   foreach(_switch_libusbhsfs_patch IN LISTS _switch_libusbhsfs_patches)
     execute_process(
