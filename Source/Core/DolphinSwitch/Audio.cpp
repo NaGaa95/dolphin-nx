@@ -283,6 +283,11 @@ bool SwitchStream::SetRunning(bool running)
   return true;
 }
 
+void SwitchStream::SetVolume(int volume)
+{
+  m_volume.store(volume, std::memory_order_relaxed);
+}
+
 void SwitchStream::AudioCallback(void* userdata, u8* stream, int length)
 {
   if (!s_audio_thread_configured.exchange(true, std::memory_order_acq_rel))
@@ -301,10 +306,16 @@ void SwitchStream::AudioCallback(void* userdata, u8* stream, int length)
 
   constexpr int bytes_per_stereo_frame = sizeof(s16) * 2;
   const unsigned int frames = static_cast<unsigned int>(length / bytes_per_stereo_frame);
-  self->GetMixer()->Mix(reinterpret_cast<s16*>(stream), frames);
+  s16* const samples = reinterpret_cast<s16*>(stream);
+  self->GetMixer()->Mix(samples, frames);
+  if (const int volume = self->m_volume.load(std::memory_order_relaxed); volume != 100)
+  {
+    for (unsigned int i = 0; i < frames * 2; ++i)
+      samples[i] = static_cast<s16>(samples[i] * volume / 100);
+  }
 #ifdef __SWITCH2__
   // GameShare's guest with a screen of its own hears the game too
-  nx2GameShareWriteGuestAudio(reinterpret_cast<const s16*>(stream), frames);
+  nx2GameShareWriteGuestAudio(samples, frames);
 #endif
 }
 }  // namespace DolphinSwitch::Audio

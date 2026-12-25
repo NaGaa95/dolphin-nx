@@ -27,6 +27,7 @@ public:
 
   bool Init() override;
   bool SetRunning(bool running) override;
+  void SetVolume(int volume) override;
   static bool IsValid() { return true; }
 
 private:
@@ -34,5 +35,6 @@ private:
 
   bool m_attached = false;
   std::atomic<bool> m_running{false};
+  std::atomic<int> m_volume{100};
 };
 }  // namespace DolphinSwitch::Audio
