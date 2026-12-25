@@ -123,6 +123,9 @@ private:
   VkImage m_linear_image = VK_NULL_HANDLE;
   VmaAllocation m_linear_image_alloc = VK_NULL_HANDLE;
   u64 m_flush_fence_counter = 0;
+  // The bytes the GPU wrote since the last Flush(), whose CPU cache lines Flush() invalidates.
+  VkDeviceSize m_invalidate_begin = 0;
+  VkDeviceSize m_invalidate_end = 0;
 };
 
 class VKFramebuffer final : public AbstractFramebuffer

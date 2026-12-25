@@ -143,13 +143,19 @@ bool StagingBuffer::AllocateBuffer(STAGING_BUFFER_TYPE type, VkDeviceSize size,
   alloc_create_info.pool = VK_NULL_HANDLE;
   alloc_create_info.pUserData = nullptr;
   alloc_create_info.priority = 0.0;
-#if defined(__SWITCH__)
-  alloc_create_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-  alloc_create_info.requiredFlags =
-      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-#else
   alloc_create_info.preferredFlags = 0;
   alloc_create_info.requiredFlags = 0;
+#if defined(__SWITCH__)
+  // Coherent memory is slow to read, but every submission flushes the GPU's L2 cache while any of the
+  // cached kind is in use. Only buffers that whole images are read from are cached: not the EFB peek
+  // cache and the bounding box, which are read a few bytes at a time.
+  if (type == STAGING_BUFFER_TYPE_UPLOAD || (usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT) != 0 ||
+      size < 4096)
+  {
+    alloc_create_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    alloc_create_info.requiredFlags =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  }
 #endif
 
   if (DriverDetails::HasBug(DriverDetails::BUG_SLOW_CACHED_READBACK_MEMORY)) [[unlikely]]

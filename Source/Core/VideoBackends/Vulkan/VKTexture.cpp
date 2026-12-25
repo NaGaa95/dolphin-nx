@@ -923,6 +923,13 @@ void VKStagingTexture::CopyFromTexture(const AbstractTexture* src,
                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_staging_buffer->GetBuffer(), 1,
                          &image_copy);
 
+  const VkDeviceSize begin = image_copy.bufferOffset;
+  const VkDeviceSize end = static_cast<VkDeviceSize>(dst_rect.bottom - 1) * m_config.GetStride() +
+                           static_cast<VkDeviceSize>(dst_rect.right) * m_texel_size;
+  const bool first_copy = m_invalidate_begin == m_invalidate_end;
+  m_invalidate_begin = first_copy ? begin : std::min(m_invalidate_begin, begin);
+  m_invalidate_end = first_copy ? end : std::max(m_invalidate_end, end);
+
   // Restore old source texture layout.
   src_tex->TransitionToLayout(g_command_buffer_mgr->GetCurrentCommandBuffer(), old_layout);
 
@@ -1050,9 +1057,12 @@ void VKStagingTexture::Flush()
     g_command_buffer_mgr->WaitForFenceCounter(m_flush_fence_counter);
   }
 
-  // For readback textures, invalidate the CPU cache as there is new data there.
-  if (m_type == StagingTextureType::Readback || m_type == StagingTextureType::Mutable)
-    m_staging_buffer->InvalidateCPUCache();
+  // Invalidate the CPU cache where there is new data.
+  if (m_invalidate_begin != m_invalidate_end)
+  {
+    m_staging_buffer->InvalidateCPUCache(m_invalidate_begin, m_invalidate_end - m_invalidate_begin);
+    m_invalidate_begin = m_invalidate_end = 0;
+  }
 
   m_needs_flush = false;
 }
