@@ -129,7 +129,7 @@ void DKPerfQuery::FlushResults()
 
 bool DKPerfQuery::IsFlushed() const
 {
-  return m_query_count.load(std::memory_order_relaxed) == 0;
+  return m_query_count.load(std::memory_order_acquire) == 0;
 }
 
 void DKPerfQuery::ReadbackQueries()
@@ -159,7 +159,7 @@ void DKPerfQuery::ReadbackQueries()
   }
 
   m_query_readback_pos = (m_query_readback_pos + readback_count) % PERF_QUERY_BUFFER_SIZE;
-  m_query_count.fetch_sub(readback_count, std::memory_order_relaxed);
+  m_query_count.fetch_sub(readback_count, std::memory_order_release);
 }
 
 void DKPerfQuery::PartialFlush(bool blocking)

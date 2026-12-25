@@ -364,6 +364,9 @@ void FifoManager::RunGpuLoop()
 
             u32 readPtr = fifo.CPReadPointer.load(std::memory_order_relaxed);
             const u32 len = GetBatchLength(fifo, readPtr);
+            // The distance is read before the data it covers (the CPU thread writes them the other
+            // way round), and the registers before the second look at the reposition count.
+            std::atomic_thread_fence(std::memory_order_acquire);
             if (batching &&
                 fifo.CPRepositionCount.load(std::memory_order_seq_cst) != reposition_count)
             {

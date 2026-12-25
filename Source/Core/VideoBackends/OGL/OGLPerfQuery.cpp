@@ -41,7 +41,7 @@ void PerfQuery::DisableQuery(PerfQueryGroup group)
 
 bool PerfQuery::IsFlushed() const
 {
-  return m_query_count.load(std::memory_order_relaxed) == 0;
+  return m_query_count.load(std::memory_order_acquire) == 0;
 }
 
 // TODO: could selectively flush things, but I don't think that will do much
@@ -173,7 +173,7 @@ void PerfQueryGL::FlushOne()
   m_results[entry.query_group].fetch_add(result, std::memory_order_relaxed);
 
   m_query_read_pos = (m_query_read_pos + 1) % m_query_buffer.size();
-  m_query_count.fetch_sub(1, std::memory_order_relaxed);
+  m_query_count.fetch_sub(1, std::memory_order_release);
 }
 
 // TODO: could selectively flush things, but I don't think that will do much
@@ -270,7 +270,7 @@ void PerfQueryGLESNV::FlushOne()
                                          std::memory_order_relaxed);
 
   m_query_read_pos = (m_query_read_pos + 1) % m_query_buffer.size();
-  m_query_count.fetch_sub(1, std::memory_order_relaxed);
+  m_query_count.fetch_sub(1, std::memory_order_release);
 }
 
 // TODO: could selectively flush things, but I don't think that will do much
