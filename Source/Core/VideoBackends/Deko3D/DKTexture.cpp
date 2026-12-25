@@ -5,7 +5,6 @@
 #include "VideoBackends/Deko3D/DKTexture.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <map>
@@ -67,7 +66,6 @@ std::vector<std::shared_ptr<DKTexturePoolBlock>> s_texture_pool_blocks;
 
 struct DKTexturePoolBlock
 {
-  std::unique_ptr<void, decltype(&std::free)> storage{nullptr, &std::free};
   dk::UniqueMemBlock memory;
   u32 size = 0;
   std::map<u32, u32> free_ranges;
@@ -114,20 +112,13 @@ bool AllocateTextureMemory(DkDevice device, u32 size, u32 alignment,
       return true;
   }
 
-  std::unique_ptr<void, decltype(&std::free)> storage(
-      std::aligned_alloc(DK_MEMBLOCK_ALIGNMENT, TEXTURE_POOL_BLOCK_SIZE), &std::free);
-  if (!storage)
-    return false;
-
   dk::UniqueMemBlock memory = dk::MemBlockMaker{device, TEXTURE_POOL_BLOCK_SIZE}
                                   .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
-                                  .setStorage(storage.get())
-                                  .create();
+                                  .tryCreate();
   if (!memory)
     return false;
 
   auto block = std::make_shared<DKTexturePoolBlock>();
-  block->storage = std::move(storage);
   block->memory = std::move(memory);
   block->size = TEXTURE_POOL_BLOCK_SIZE;
   block->free_ranges.emplace(0, TEXTURE_POOL_BLOCK_SIZE);
@@ -307,12 +298,8 @@ std::unique_ptr<DKTexture> DKTexture::Create(const TextureConfig& config, std::s
   }
   else
   {
-    memblock =
-        dk::MemBlockMaker{device, static_cast<u32>(Common::AlignUp(
-                                      image_size, std::max<u64>(image_align,
-                                                                DK_MEMBLOCK_ALIGNMENT)))}
-            .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
-            .create();
+    memblock = CreateMemBlock(Common::AlignUp(image_size, image_align),
+                              DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
     if (!memblock)
     {
       ERROR_LOG_FMT(VIDEO, "deko3d: failed to allocate image memory for '{}'", name);
@@ -476,11 +463,7 @@ void DKTexture::Load(u32 level, u32 width, u32 height, u32 row_length, const u8*
   }
   else
   {
-    upload =
-        dk::MemBlockMaker{g_dk_context->GetDevice(),
-                          static_cast<u32>(Common::AlignUp(upload_size, DK_MEMBLOCK_ALIGNMENT))}
-            .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
-            .create();
+    upload = CreateMemBlock(upload_size, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     if (!upload)
     {
       PanicAlertFmt("Failed to allocate {} bytes for a texture upload.", upload_size);
@@ -528,10 +511,7 @@ std::unique_ptr<DKStagingTexture> DKStagingTexture::Create(StagingTextureType ty
   // CPU-cached for readbacks too (reading an EFB or XFB copy from uncached memory is slow): the
   // copies clean and invalidate the lines they share with the GPU.
   dk::UniqueMemBlock memblock =
-      dk::MemBlockMaker{g_dk_context->GetDevice(),
-                        static_cast<u32>(Common::AlignUp(buffer_size, DK_MEMBLOCK_ALIGNMENT))}
-          .setFlags(DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached)
-          .create();
+      CreateMemBlock(buffer_size, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached);
   if (!memblock)
   {
     ERROR_LOG_FMT(VIDEO, "deko3d: failed to allocate a {} byte staging texture", buffer_size);

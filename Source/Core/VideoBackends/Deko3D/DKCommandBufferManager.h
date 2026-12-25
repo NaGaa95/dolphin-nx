@@ -96,4 +96,7 @@ private:
 extern std::unique_ptr<DKCommandBufferManager> g_dk_command_buffer_mgr;
 
 void DeferMemBlockDestruction(dk::UniqueMemBlock block);
+
+// Null without enough memory. It may submit the current command buffer.
+dk::UniqueMemBlock CreateMemBlock(u64 size, u32 flags);
 }

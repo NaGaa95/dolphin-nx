@@ -110,9 +110,7 @@ dk::UniqueMemBlock CreateBlock(u64 size, u32 flags, std::string label)
   if (rounded == 0 || rounded > backend::max_memory_block_bytes)
     return {};
 
-  dk::UniqueMemBlock block = dk::MemBlockMaker{g_dk_context->GetDevice(), static_cast<u32>(rounded)}
-                                 .setFlags(flags)
-                                 .create();
+  dk::UniqueMemBlock block = CreateMemBlock(rounded, flags);
   if (block)
     MemoryTracker::RegisterMemBlock(block, std::move(label));
   return block;
@@ -140,12 +138,8 @@ std::unique_ptr<DKTexture> CreateFrameTexture(u32 width, u32 height, bool storag
       .initialize(layout);
 
   dk::UniqueMemBlock memblock =
-      dk::MemBlockMaker{
-          g_dk_context->GetDevice(),
-          static_cast<u32>(Common::AlignUp(
-              layout.getSize(), std::max<u64>(layout.getAlignment(), DK_MEMBLOCK_ALIGNMENT)))}
-          .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
-          .create();
+      CreateMemBlock(Common::AlignUp(layout.getSize(), layout.getAlignment()),
+                     DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
   if (!memblock)
     return nullptr;
 

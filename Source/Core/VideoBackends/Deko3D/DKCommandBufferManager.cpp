@@ -42,7 +42,7 @@ void DKCommandBufferManager::CommandMemory::Grow(size_t min_req_size)
     const auto create = [size] {
       return dk::MemBlockMaker{g_dk_context->GetDevice(), size}
           .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
-          .create();
+          .tryCreate();
     };
     dk::UniqueMemBlock block = create();
     if (!block)
@@ -220,8 +220,7 @@ void DKCommandBufferManager::BeginCommandBuffer()
   resources.draw.Rewind();
   // The image descriptor ring is rewritten in place, and binding a descriptor set does not invalidate the texture
   // header and sampler caches: a stale header could point at a freed texture.
-  dkCmdBufBarrier(resources.draw.cmdbuf, DkBarrier_None,
-                  DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
+  dkCmdBufBarrier(resources.draw.cmdbuf, DkBarrier_None, DkInvalidateFlags_Descriptors);
   resources.init_cmdbuf_used = false;
   resources.needs_cpu_readback = false;
   resources.fence_counter = m_next_fence_counter++;
@@ -308,5 +307,21 @@ void DeferMemBlockDestruction(dk::UniqueMemBlock block)
     g_dk_command_buffer_mgr->DeferCleanup([shared]() {});
   }
 
+}
+
+dk::UniqueMemBlock CreateMemBlock(u64 size, u32 flags)
+{
+  const dk::MemBlockMaker maker =
+      dk::MemBlockMaker{g_dk_context->GetDevice(),
+                        static_cast<u32>(Common::AlignUp(size, DK_MEMBLOCK_ALIGNMENT))}
+          .setFlags(flags);
+  dk::UniqueMemBlock block = maker.tryCreate();
+  if (!block)
+  {
+    // What was dropped lately is only freed when the GPU is done with it.
+    g_dk_command_buffer_mgr->SubmitCommandBuffer(true);
+    block = maker.tryCreate();
+  }
+  return block;
 }
 }

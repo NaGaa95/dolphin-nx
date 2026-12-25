@@ -141,7 +141,7 @@ bool AllocateCode(u32 size, std::shared_ptr<DKShaderCode::Block>* out_block, u32
   dk::UniqueMemBlock memory =
       dk::MemBlockMaker{g_dk_context->GetDevice(), block_size}
           .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code)
-          .create();
+          .tryCreate();
   if (!memory)
     return false;
   MemoryTracker::RegisterMemBlock(memory, "shader code");

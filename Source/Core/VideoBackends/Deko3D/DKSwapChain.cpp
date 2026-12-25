@@ -79,7 +79,7 @@ bool DKSwapChain::Initialize()
       dk::MemBlockMaker{device, static_cast<u32>(Common::AlignUp(aligned_size * NUM_IMAGES,
                                                                  DK_MEMBLOCK_ALIGNMENT))}
           .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
-          .create();
+          .tryCreate();
   if (!m_image_memblock)
   {
     ERROR_LOG_FMT(VIDEO, "deko3d: failed to allocate swapchain image memory");
