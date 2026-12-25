@@ -500,7 +500,13 @@ void OnScreenUI::Finalize()
 
   // Check for font changes
   ImGuiStyle& style = ImGui::GetStyle();
+#ifdef __SWITCH__
+  // The setting is for the handheld screen's 720 lines.
+  const float size =
+      Config::Get(Config::MAIN_OSD_FONT_SIZE) * ImGui::GetIO().DisplaySize.y / 720.0f;
+#else
   const int size = Config::Get(Config::MAIN_OSD_FONT_SIZE);
+#endif
   if (size != style.FontSizeBase)
     style.FontSizeBase = static_cast<float>(size);
 
