@@ -37,6 +37,8 @@ bool DKContext::Initialize()
 
   m_queue = dk::QueueMaker{m_device}
                 .setFlags(DkQueueFlags_Graphics | DkQueueFlags_Compute)
+                .setCommandMemorySize(QUEUE_COMMAND_MEMORY_SIZE)
+                .setFlushThreshold(QUEUE_FLUSH_THRESHOLD)
                 .setPerWarpScratchMemorySize(PER_WARP_SCRATCH_MEMORY_SIZE)
                 .create();
   if (!m_queue)

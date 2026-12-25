@@ -18,6 +18,11 @@ constexpr u32 DRAW_COMMAND_BUFFER_SIZE = 256 * 1024;
 
 constexpr u32 COMMAND_BUFFER_GROWTH_SIZE = 256 * 1024;
 
+// Each compute dispatch copies its job into the queue's command memory, and the driver waits for the
+// GPU when that is full: room for the dispatches of frame generation (up to 317 KB a frame).
+constexpr u32 QUEUE_COMMAND_MEMORY_SIZE = 1024 * 1024;
+constexpr u32 QUEUE_FLUSH_THRESHOLD = QUEUE_COMMAND_MEMORY_SIZE / 8;
+
 constexpr u32 TEXTURE_UPLOAD_BUFFER_SIZE = 32 * 1024 * 1024;
 constexpr u32 STAGING_TEXTURE_UPLOAD_THRESHOLD = 4 * 1024 * 1024;
 
