@@ -4,6 +4,7 @@
 #include "DolphinSwitch/Audio.h"
 
 #include <SDL2/SDL.h>
+#include <switch.h>
 
 #include <algorithm>
 #include <atomic>
@@ -36,6 +37,11 @@ std::size_t s_frontend_queue_offset = 0;
 void* s_target_userdata = nullptr;
 AudioTargetCallback s_target_callback = nullptr;
 std::atomic<bool> s_audio_thread_configured{false};
+
+// The buffer that SDL queued last, and one that is shown as playing although it is over (see
+// __wrap_audrvUpdate).
+AudioDriverWaveBuf* s_queued_buffer = nullptr;
+AudioDriverWaveBuf* s_shown_buffer = nullptr;
 
 void SharedAudioCallback(void*, u8* stream, int length)
 {
@@ -154,6 +160,8 @@ void CloseSharedDevice(bool shutdown_subsystem)
 
     // Pausing immediately before close can deadlock SDL's libnx driver.
     SDL_CloseAudioDevice(device);
+    s_queued_buffer = nullptr;
+    s_shown_buffer = nullptr;
     s_audio_thread_configured.store(false, std::memory_order_release);
   }
 
@@ -319,3 +327,39 @@ void SwitchStream::AudioCallback(void* userdata, u8* stream, int length)
 #endif
 }
 }  // namespace DolphinSwitch::Audio
+
+// SDL's audio thread queues a buffer and waits until it sees it playing. When the thread can't run
+// for as long as the buffers last (20 to 40 ms), this buffer is over by then, and SDL would wait for
+// ever: no sound any more, and the device never closes. Such a buffer is shown as playing once.
+extern "C"
+{
+bool __real_audrvVoiceAddWaveBuf(AudioDriver* driver, int id, AudioDriverWaveBuf* buffer);
+bool __wrap_audrvVoiceAddWaveBuf(AudioDriver* driver, int id, AudioDriverWaveBuf* buffer);
+Result __real_audrvUpdate(AudioDriver* driver);
+Result __wrap_audrvUpdate(AudioDriver* driver);
+
+bool __wrap_audrvVoiceAddWaveBuf(AudioDriver* driver, int id, AudioDriverWaveBuf* buffer)
+{
+  DolphinSwitch::Audio::s_queued_buffer = buffer;
+  return __real_audrvVoiceAddWaveBuf(driver, id, buffer);
+}
+
+Result __wrap_audrvUpdate(AudioDriver* driver)
+{
+  using namespace DolphinSwitch::Audio;
+  if (s_shown_buffer)
+    s_shown_buffer->state = AudioDriverWaveBufState_Done;
+  s_shown_buffer = nullptr;
+
+  const bool waits =
+      s_queued_buffer && (s_queued_buffer->state == AudioDriverWaveBufState_Waiting ||
+                          s_queued_buffer->state == AudioDriverWaveBufState_Queued);
+  const Result result = __real_audrvUpdate(driver);
+  if (waits && s_queued_buffer->state == AudioDriverWaveBufState_Done)
+  {
+    s_queued_buffer->state = AudioDriverWaveBufState_Playing;
+    s_shown_buffer = s_queued_buffer;
+  }
+  return result;
+}
+}

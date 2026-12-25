@@ -105,6 +105,9 @@ endif()
 target_link_options(dolphin-switch PRIVATE
   -Wl,--gc-sections
   -Wl,--build-id=none
+  # (SDL's audio driver calls these: see Audio.cpp)
+  -Wl,--wrap=audrvUpdate
+  -Wl,--wrap=audrvVoiceAddWaveBuf
 )
 
 # The Switch 2 build is dolphin-nx2.nro, with the drako3d runtime (dolphin-drako3d.nro) in its RomFS.
