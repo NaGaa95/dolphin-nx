@@ -86,6 +86,10 @@ private:
   std::map<int, std::unique_ptr<AbstractTexture>, std::less<>> m_challenge_texture_map;
 #endif  // USE_RETRO_ACHIEVEMENTS
 
+#ifdef __SWITCH__
+  bool m_font_service_open = false;
+#endif
+
   bool m_ready = false;
 };
 }  // namespace VideoCommon
