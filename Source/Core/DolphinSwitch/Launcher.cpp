@@ -1134,6 +1134,8 @@ struct Row
   // A wide button below the list, with the value under it. Only the last row can be one.
   bool button = false;
   ui::Icon icon = ui::Icon::None;
+  // Makes the first row a card, a large switch with this text below its label.
+  std::string card_detail;
   // What A does, if it isn't clear from the value.
   std::string_view action;
 };
@@ -5499,7 +5501,12 @@ ui::Row Launcher::DisplayRow(const Row& row) const
   }
   item.value = row.localize_value ? Tr(row.value) : row.value;
   item.on = item.value == Tr("On");
-  if (!row.plain_value && (item.on || item.value == Tr("Off")))
+  if (!row.card_detail.empty())
+  {
+    item.kind = ui::Row::Card;
+    item.detail = Tr(row.card_detail);
+  }
+  else if (!row.plain_value && (item.on || item.value == Tr("Off")))
     item.kind = ui::Row::Toggle;
   else if (row.enabled)
     item.kind = row.adjustable ? ui::Row::Stepped : ui::Row::Opens;
@@ -5550,7 +5557,8 @@ void Launcher::RunRows(std::string_view title, std::string_view context,
     const int button_index = button_row();
     if (button_index < 0)
     {
-      list.Layout(panel, static_cast<int>(shown.size()), groups, m_rail != nullptr);
+      list.Layout(panel, static_cast<int>(shown.size()), groups, m_rail != nullptr,
+                  !shown.empty() && !rows[shown[0]].card_detail.empty());
       DrawRows(&list, selection, display);
       return;
     }
@@ -6705,8 +6713,8 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
     return PerGameBoolLabel(*game, "Core", key, global);
   };
 #ifdef __SWITCH2__
-  // The CPU boost heads the global page, in a group of its own.
-  const int boost_rows = per_game ? 0 : 3;
+  // The CPU boost heads the global page.
+  const int boost_rows = per_game ? 0 : 1;
 #else
   constexpr int boost_rows = 0;
 #endif
@@ -6740,11 +6748,9 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
 #ifdef __SWITCH2__
         if (boost_rows != 0)
         {
-          rows.push_back({.label = "Higher CPU clock, lower GPU clock", .section_heading = true});
           rows.push_back(
               {"CPU Boost", Config::Get(Config::MAIN_SWITCH_KEEP_CPU_BOOST) ? "On" : "Off"});
-          rows.back().icon = ui::Icon::System;
-          rows.push_back({.section_heading = true});
+          rows.back().card_detail = "Higher CPU clock, lower GPU clock";
         }
 #endif
         rows.insert(
@@ -6764,7 +6770,7 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
       },
       [&](int index, int delta) {
 #ifdef __SWITCH2__
-        if (boost_rows != 0 && index == 1)
+        if (boost_rows != 0 && index == 0)
         {
           Config::SetBase(Config::MAIN_SWITCH_KEEP_CPU_BOOST,
                           !Config::Get(Config::MAIN_SWITCH_KEEP_CPU_BOOST));
@@ -6861,7 +6867,7 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
       },
       [&](int index) {
 #ifdef __SWITCH2__
-        if (boost_rows != 0 && index == 1)
+        if (boost_rows != 0 && index == 0)
         {
           ResetConfigSetting(Config::MAIN_SWITCH_KEEP_CPU_BOOST);
           return true;
