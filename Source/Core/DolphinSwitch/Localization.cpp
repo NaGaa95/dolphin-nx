@@ -3069,6 +3069,44 @@ constexpr std::array LAUNCHER_TRANSLATIONS = {
     LauncherTranslation{"GameShare player", "Joueur GameShare", "GameShare-Spieler",
                         "Jugador de GameShare", "Giocatore GameShare", "Jogador GameShare",
                         "GameShare 玩家", "GameShare 玩家"},
+    LauncherTranslation{"Model",
+                        "Modèle",
+                        "Modell",
+                        "Modelo",
+                        "Modello",
+                        "Modelo",
+                        "模型",
+                        "模型"},
+    LauncherTranslation{"Frame generation model",
+                        "Modèle de génération d'images",
+                        "Modell der Frame-Generierung",
+                        "Modelo de generación de fotogramas",
+                        "Modello della generazione fotogrammi",
+                        "Modelo da geração de fotogramas",
+                        "帧生成模型",
+                        "畫格生成模型"},
+    LauncherTranslation{"Chooses which of Lossless Scaling's models makes the extra frames. LSFG "
+                        "4 needs the Lossless.dll of Lossless Scaling 3.3 or later; with an older"
+                        " one, LSFG 3.1 runs.",
+                        "Choisit lequel des modèles de Lossless Scaling crée les images "
+                        "supplémentaires. LSFG 4 a besoin du Lossless.dll de Lossless Scaling 3.3"
+                        " ou plus récent ; avec un plus ancien, LSFG 3.1 est utilisé.",
+                        "Legt fest, welches Modell von Lossless Scaling die zusätzlichen Bilder "
+                        "erzeugt. LSFG 4 braucht die Lossless.dll von Lossless Scaling 3.3 oder "
+                        "neuer; mit einer älteren läuft LSFG 3.1.",
+                        "Elige cuál de los modelos de Lossless Scaling crea los fotogramas "
+                        "adicionales. LSFG 4 necesita el Lossless.dll de Lossless Scaling 3.3 o "
+                        "posterior; con uno anterior se usa LSFG 3.1.",
+                        "Sceglie quale modello di Lossless Scaling crea i fotogrammi aggiuntivi. "
+                        "LSFG 4 richiede il Lossless.dll di Lossless Scaling 3.3 o successivo; "
+                        "con uno precedente viene usato LSFG 3.1.",
+                        "Escolhe qual dos modelos do Lossless Scaling cria os fotogramas "
+                        "adicionais. O LSFG 4 precisa do Lossless.dll do Lossless Scaling 3.3 ou "
+                        "posterior; com um mais antigo é usado o LSFG 3.1.",
+                        "选择由 Lossless Scaling 的哪个模型生成额外的帧。LSFG 4 需要 Lossless Scaling 3.3 或更高版本的 "
+                        "Lossless.dll；若使用旧版本，则运行 LSFG 3.1。",
+                        "選擇由 Lossless Scaling 的哪個模型產生額外的畫格。LSFG 4 需要 Lossless Scaling 3.3 或更新版本的 "
+                        "Lossless.dll；若使用舊版本，則執行 LSFG 3.1。"},
     LauncherTranslation{"Frame generation mode", "Mode de génération d'images",
                         "Modus der Bildgenerierung", "Modo de generación de fotogramas",
                         "Modalità di generazione dei fotogrammi", "Modo de geração de fotogramas",

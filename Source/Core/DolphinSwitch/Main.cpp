@@ -1235,13 +1235,14 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
 #ifdef DOLPHIN_SWITCH_DEKO3D_RUNTIME
     Config::SetCurrent(Config::MAIN_GFX_BACKEND, std::string("Deko3D"));
     if (Config::Get(Config::GFX_LSFG_ENABLED) &&
-        Deko3D::FrameGeneration::GetShaderStatus() ==
+        Deko3D::FrameGeneration::GetShaderStatus(Config::Get(Config::GFX_LSFG_MODEL) == 4) ==
             Deko3D::FrameGeneration::ShaderStatus::NotPrepared)
     {
       consoleInit(nullptr);
       std::printf("Loading " DEKO3D_DISPLAY_NAME " LSFG...\n\n");
       consoleUpdate(nullptr);
-      handoff_error = Deko3D::FrameGeneration::PrepareShaders([](u32 compiled, u32 total) {
+      const bool lsfg4 = Config::Get(Config::GFX_LSFG_MODEL) == 4;
+      handoff_error = Deko3D::FrameGeneration::PrepareShaders(lsfg4, [](u32 compiled, u32 total) {
         std::printf("\r%u%%", total ? compiled * 100 / total : 0);
         consoleUpdate(nullptr);
         if (!appletMainLoop())

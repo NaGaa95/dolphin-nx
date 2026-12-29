@@ -78,7 +78,7 @@ bool VideoBackend::Initialize(const WindowSystemInfo& wsi)
   if (DolphinSwitch::FrameGeneration::IsPrepared())
   {
     const auto fg = DolphinSwitch::FrameGeneration::GetRuntimeSettings();
-    FrameGeneration::StartPrewarm(fg.performance, fg.fp16);
+    FrameGeneration::StartPrewarm(fg.performance, fg.fp16, fg.lsfg4);
   }
 #endif
 

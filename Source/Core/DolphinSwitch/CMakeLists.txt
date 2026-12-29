@@ -65,6 +65,7 @@ target_include_directories(dolphin-switch PRIVATE
   "${NX_ROOT}/include"
   "${DEVKITPRO}/portlibs/switch/include"
   "${CMAKE_SOURCE_DIR}/Externals/lsfg/include"
+  "${CMAKE_SOURCE_DIR}/Externals/lsfg-shared/public"
 )
 
 if(NOT DOLPHIN_SWITCH_DEKO3D_RUNTIME)

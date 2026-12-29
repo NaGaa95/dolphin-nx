@@ -115,6 +115,7 @@ extern const Info<int> GFX_LSFG_MULTIPLIER;
 extern const Info<int> GFX_LSFG_TARGET_FPS;
 extern const Info<float> GFX_LSFG_FLOW_SCALE;
 extern const Info<bool> GFX_LSFG_PERFORMANCE_MODE;
+extern const Info<int> GFX_LSFG_MODEL;
 extern const Info<bool> GFX_LSFG_FP16;
 extern const Info<bool> GFX_LSFG_120HZ_OUTPUT;
 extern const Info<bool> GFX_MAKO_SCALER;

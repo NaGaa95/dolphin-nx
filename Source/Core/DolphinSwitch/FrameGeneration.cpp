@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include <lsfg/common/cache_format.hpp>
+#include <lsfg/dll.hpp>
 
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
@@ -48,6 +49,7 @@ std::atomic<float> s_flow_scale{0.5f};
 std::atomic<float> s_flow_scale{0.25f};
 #endif
 std::atomic_bool s_performance{true};
+std::atomic_bool s_lsfg4{false};
 std::atomic_bool s_high_refresh_opt{false};
 std::atomic_bool s_fp16{false};
 
@@ -83,6 +85,11 @@ const char* GetDllPath()
 bool IsDllInstalled()
 {
   return File::IsFile(SHARED_DLL_PATH) || File::IsFile(DLL_PATH);
+}
+
+bool DllHasFp16()
+{
+  return lsfg::dll_has_half_precision(GetDllPath());
 }
 
 void ShareDll()
@@ -130,6 +137,7 @@ void ReloadRuntimeSettings()
   s_flow_scale.store(QuantizeFlowScale(Config::Get(Config::GFX_LSFG_FLOW_SCALE)),
                      std::memory_order_release);
   s_performance.store(Config::Get(Config::GFX_LSFG_PERFORMANCE_MODE), std::memory_order_release);
+  s_lsfg4.store(Config::Get(Config::GFX_LSFG_MODEL) == 4, std::memory_order_release);
   s_mode.store(static_cast<std::uint8_t>(ParseMode(Config::Get(Config::GFX_LSFG_MODE))),
                std::memory_order_release);
   s_multiplier.store(
@@ -160,6 +168,7 @@ RuntimeSettings GetRuntimeSettings()
   out.target_fps = s_target_fps.load(std::memory_order_acquire);
   out.flow_scale = s_flow_scale.load(std::memory_order_acquire);
   out.performance = s_performance.load(std::memory_order_acquire);
+  out.lsfg4 = s_lsfg4.load(std::memory_order_acquire);
   out.high_refresh = s_high_refresh_opt.load(std::memory_order_acquire);
 #ifdef __SWITCH2__
   out.fp16 = s_fp16.load(std::memory_order_acquire);

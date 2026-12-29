@@ -81,6 +81,10 @@ DkImageFormat GetImageFormat(graph::Format format)
     return DkImageFormat_R8_Unorm;
   case graph::Format::rgba16f:
     return DkImageFormat_RGBA16_Float;
+  case graph::Format::rg16f:
+    return DkImageFormat_RG16_Float;
+  case graph::Format::r16f:
+    return DkImageFormat_R16_Float;
   }
   return DkImageFormat_None;
 }
@@ -184,7 +188,7 @@ public:
 
 private:
   bool LoadChain();
-  bool RebuildGraph(u32 flow_denominator);
+  bool RebuildGraph(u32 flow_denominator, u32 levels = 0);
   bool LoadModules();
 
   bool Allocate(u32 width, u32 height);
@@ -246,6 +250,7 @@ DKFrameGenerator::DKFrameGenerator(const FrameGenerationConfig& config)
                          graph::max_generated_frames),
           .flow_numerator = 1,
           .flow_denominator = config.flow_scale,
+          .lsfg4 = config.lsfg4,
       },
       m_requested_flow_denominator(std::max(config.flow_scale, 1u))
 #ifdef __SWITCH2__
@@ -279,15 +284,18 @@ bool DKFrameGenerator::Initialize()
 bool DKFrameGenerator::LoadChain()
 {
   FrameGeneration::PreparedCacheEntry prepared;
-  if (FrameGeneration::GetCachedPrepared(m_graph_config.performance, m_request_fp16, prepared) &&
+  if (FrameGeneration::GetCachedPrepared(m_graph_config.performance, m_request_fp16,
+                                         m_graph_config.lsfg4, prepared) &&
       prepared.loaded)
   {
     m_cache = *prepared.loaded;
     m_use_fp16 = prepared.used_fp16;
+    m_graph_config.lsfg4 = prepared.used_lsfg4;
   }
   else
   {
     m_use_fp16 = false;
+    m_graph_config.lsfg4 = false;
     const std::string directory = FrameGeneration::GetCacheDirectory(m_graph_config.performance, false);
     if (const lsfg::ErrorCode code = lsfg::cache::read(directory, m_cache); !lsfg::succeeded(code))
     {
@@ -303,17 +311,19 @@ bool DKFrameGenerator::LoadChain()
     return false;
 
   INFO_LOG_FMT(VIDEO,
-               "Frame generation: {} modules, {} dispatches, cap {}x, {}, cycle of {}, {} frames "
+               "Frame generation: LSFG {}, {} modules, {} dispatches, cap {}x, {}, cycle of {}, {} frames "
                "of warm-up ({})",
-               m_cache.passes.size(), m_cache.graph.dispatches.size(),
+               m_graph_config.lsfg4 ? "4" : "3.1", m_cache.passes.size(),
+               m_cache.graph.dispatches.size(),
                m_graph_config.generated_frames + 1u, m_use_fp16 ? "fp16" : "fp32", m_schedule.cycle,
                m_schedule.warmup_frames, m_waves.empty() ? "graph order" : "waves");
   return true;
 }
 
-bool DKFrameGenerator::RebuildGraph(u32 flow_denominator)
+bool DKFrameGenerator::RebuildGraph(u32 flow_denominator, u32 levels)
 {
   m_graph_config.flow_denominator = std::max(flow_denominator, 1u);
+  m_graph_config.levels = levels;
 
   if (const lsfg::ErrorCode code = graph::build(m_graph_config, m_cache.graph);
       !lsfg::succeeded(code))
@@ -431,8 +441,15 @@ bool DKFrameGenerator::Allocate(u32 width, u32 height)
   bool accepted = false;
   while (true)
   {
-    if (m_graph_config.flow_denominator != denom && !RebuildGraph(denom))
+    // (LSFG 4 has as many levels as this size has room for)
+    graph::Config fitted = m_graph_config;
+    fitted.flow_denominator = denom;
+    graph::fit(fitted, {width, height});
+    if ((m_graph_config.flow_denominator != denom || m_graph_config.levels != fitted.levels) &&
+        !RebuildGraph(denom, fitted.levels))
+    {
       return false;
+    }
 
     const backend::Request request{
         .config = m_graph_config,
@@ -688,7 +705,7 @@ void DKFrameGenerator::UpdateUniformSlot(u32 ring_slot, const float* timestamps,
       break;
     graph::ConstantBuffer contents = graph::constant_buffer(buf_idx, m_graph_config);
     if (timestamps)
-      contents.timestamp = std::clamp(timestamps[i], 0.05f, 0.95f);
+      graph::set_timestamp(contents, m_graph_config, std::clamp(timestamps[i], 0.05f, 0.95f));
     std::memcpy(buffers + slot_offset + buf_idx * backend::uniform_buffer_stride, &contents,
                 sizeof(contents));
   }

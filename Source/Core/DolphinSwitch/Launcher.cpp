@@ -1288,6 +1288,9 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
     {"Lossless.dll", "Required component",
      "Uses Lossless.dll from sdmc:/config/lsfg/ for Vulkan and " DEKO3D_DISPLAY_NAME
      " frame generation. MAKO Scaler and MAKO SMAA below work without Lossless.dll."},
+    {"Model", "Frame generation model",
+     "Chooses which of Lossless Scaling's models makes the extra frames. LSFG 4 needs the "
+     "Lossless.dll of Lossless Scaling 3.3 or later; with an older one, LSFG 3.1 runs."},
     {"Frame generation mode", "Frame generation scheduler",
      "Adaptive dynamically paces integer and fractional frames (e.g. PAL 25->60 Hz or variable "
      "framerates) to hit the target FPS and passes native-rate games through with zero overhead. "
@@ -7564,6 +7567,7 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
   static constexpr std::array<std::string_view, 2> TARGET_STRINGS = {"0", "60"};
   static constexpr std::array<std::string_view, 2> TARGET_LABELS = {"Auto", "60 FPS"};
 #endif
+  static constexpr std::array<std::string_view, 2> MODEL_LABELS = {"LSFG 3.1", "LSFG 4"};
   // LSFG's optical-flow resolutions; the console's default is the recommended one.
   static constexpr std::array<float, 3> FLOW_SCALES = {0.25f, 0.5f, 1.0f};
   static constexpr std::array<std::string_view, 3> FLOW_VALUES = {"0.25", "0.5", "1"};
@@ -7584,6 +7588,9 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
   };
   const auto effective_enabled = [&] {
     return parse_bool(local("LSFGEnabled"), Config::Get(Config::GFX_LSFG_ENABLED));
+  };
+  const auto effective_model = [&] {
+    return parse_int(local("LSFGModel"), Config::Get(Config::GFX_LSFG_MODEL)) == 4 ? 1 : 0;
   };
   const auto effective_mode = [&] {
     const std::string raw = Lower(local("LSFGMode").value_or(Config::Get(Config::GFX_LSFG_MODE)));
@@ -7636,6 +7643,7 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
   {
     Enabled,
     DllStatus,
+    Model,
     Mode,
     Multiplier,
     TargetFps,
@@ -7652,6 +7660,7 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
   std::vector<FgRow> visible_rows;
   const bool installed = DolphinSwitch::FrameGeneration::IsDllInstalled();
   const bool prepared = DolphinSwitch::FrameGeneration::AreDekoShadersPrepared();
+  const bool has_fp16 = DolphinSwitch::FrameGeneration::DllHasFp16();
 
   RunRows(
       per_game ? "Game frame generation" : "Frame Generation", game ? game->title : std::string{},
@@ -7682,15 +7691,19 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
                                 false, true, true, installed ? ui::GOOD : ui::WARNING});
         if (enabled)
         {
+          push(FgRow::Model, {"Model", std::string(MODEL_LABELS[effective_model()]), ready});
           push(FgRow::Mode, {"Frame generation mode", std::string(MODE_LABELS[mode]), ready});
           if (mode == 1)
             push(FgRow::Multiplier, {"Multiplier", std::string(MULT_LABELS[mult]), ready});
           else
             push(FgRow::TargetFps, {"Adaptive target", std::string(TARGET_LABELS[target]), ready});
           push(FgRow::Flow, {"Flow resolution", std::string(FLOW_LABELS[flow]), ready});
-          push(FgRow::Performance, {"Performance mode", on_off(performance), ready});
+          // LSFG 4 has no lighter shaders. A Lossless.dll that has FP16 is older and runs LSFG 3.1.
+          if (effective_model() == 0 || has_fp16)
+            push(FgRow::Performance, {"Performance mode", on_off(performance), ready});
 #ifdef __SWITCH2__
-          push(FgRow::Fp16, {"Half precision (FP16)", on_off(effective_fp16()), ready});
+          if (has_fp16)
+            push(FgRow::Fp16, {"Half precision (FP16)", on_off(effective_fp16()), ready});
           push(FgRow::Output120Hz, {"120 Hz Docked Mode", on_off(effective_120hz()), ready});
 #endif
         }
@@ -7728,6 +7741,20 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
           break;
         case FgRow::DllStatus:
           break;
+        case FgRow::Model:
+        {
+          const int selected = SelectChoice("Model", MODEL_LABELS, effective_model(), delta);
+          if (selected == effective_model())
+            break;
+          if (per_game)
+            SetGameSetting(*game, "Video_Settings", "LSFGModel", selected == 1 ? "4" : "3");
+          else
+          {
+            Config::SetBase(Config::GFX_LSFG_MODEL, selected == 1 ? 4 : 3);
+            MarkConfigDirty();
+          }
+          break;
+        }
         case FgRow::Mode:
         {
           const int selected =
@@ -7889,6 +7916,9 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
           case FgRow::Enabled:
             key = "LSFGEnabled";
             break;
+          case FgRow::Model:
+            key = "LSFGModel";
+            break;
           case FgRow::Mode:
             key = "LSFGMode";
             break;
@@ -7933,6 +7963,9 @@ void Launcher::FrameGenerationSettings(bool per_game, Game* game)
         {
         case FgRow::Enabled:
           ResetConfigSetting(Config::GFX_LSFG_ENABLED);
+          break;
+        case FgRow::Model:
+          ResetConfigSetting(Config::GFX_LSFG_MODEL);
           break;
         case FgRow::Mode:
           ResetConfigSetting(Config::GFX_LSFG_MODE);

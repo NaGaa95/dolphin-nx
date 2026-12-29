@@ -683,6 +683,7 @@ enum class FrameGenItem
 {
   Toggle,
   DllStatus,
+  Model,
   Mode,
   Multiplier,
   TargetFps,
@@ -713,15 +714,20 @@ std::vector<FrameGenItem> BuildFrameGenItems()
   items.push_back(FrameGenItem::Toggle);
   if (prepared)
   {
+    items.push_back(FrameGenItem::Model);
     items.push_back(FrameGenItem::Mode);
     if (settings.mode == SwitchLSFGMode::Fixed)
       items.push_back(FrameGenItem::Multiplier);
     else
       items.push_back(FrameGenItem::TargetFps);
     items.push_back(FrameGenItem::Flow);
-    items.push_back(FrameGenItem::Performance);
+    // LSFG 4 has no lighter shaders. A Lossless.dll that has FP16 is older and runs LSFG 3.1.
+    static const bool has_fp16 = DolphinSwitch::FrameGeneration::DllHasFp16();
+    if (!settings.lsfg4 || has_fp16)
+      items.push_back(FrameGenItem::Performance);
 #ifdef __SWITCH2__
-    items.push_back(FrameGenItem::Fp16);
+    if (has_fp16)
+      items.push_back(FrameGenItem::Fp16);
     items.push_back(FrameGenItem::Output120Hz);
 #endif
   }
@@ -743,6 +749,7 @@ bool IsFrameGenItemAvailable(FrameGenItem item)
     return IsFrameGenBackendSupported() && DolphinSwitch::FrameGeneration::IsAvailable();
   case FrameGenItem::DllStatus:
     return false;
+  case FrameGenItem::Model:
   case FrameGenItem::Mode:
   case FrameGenItem::Multiplier:
   case FrameGenItem::TargetFps:
@@ -806,6 +813,13 @@ void AdjustFrameGenSetting(int delta)
     break;
   case FrameGenItem::DllStatus:
     break;
+  case FrameGenItem::Model:
+  {
+    const bool lsfg4 = DolphinSwitch::FrameGeneration::GetRuntimeSettings().lsfg4;
+    Config::SetCurrent(Config::GFX_LSFG_MODEL, lsfg4 ? 3 : 4);
+    DolphinSwitch::FrameGeneration::ReloadRuntimeSettings();
+    break;
+  }
   case FrameGenItem::Mode:
   {
     const bool is_fixed = DolphinSwitch::FrameGeneration::GetMode() == SwitchLSFGMode::Fixed;
@@ -1553,6 +1567,9 @@ void RenderFrameGenerationPage()
       break;
     case FrameGenItem::DllStatus:
       MenuRow(i, "Lossless.dll", RowKind::Value, installed ? "Installed" : "Missing", false, false);
+      break;
+    case FrameGenItem::Model:
+      MenuRow(i, "Model", RowKind::Choice, settings.lsfg4 ? "LSFG 4" : "LSFG 3.1", false, prepared);
       break;
     case FrameGenItem::Mode:
       MenuRow(i, "Mode", RowKind::Choice,

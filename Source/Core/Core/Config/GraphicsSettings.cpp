@@ -141,6 +141,8 @@ const Info<float> GFX_LSFG_FLOW_SCALE{{System::GFX, "Settings", "LSFGFlowScale"}
 #endif
 const Info<bool> GFX_LSFG_PERFORMANCE_MODE{
     {System::GFX, "Settings", "LSFGPerformanceMode"}, true};
+// 3 is LSFG 3.1, 4 is LSFG 4 (with the Lossless.dll of Lossless Scaling 3.3 or later).
+const Info<int> GFX_LSFG_MODEL{{System::GFX, "Settings", "LSFGModel"}, 3};
 const Info<bool> GFX_LSFG_FP16{{System::GFX, "Settings", "LSFGFp16"}, false};
 // Switch 2, docked: frame generation may switch the TV to 120 Hz (1440p or 1080p) for a 50/60 FPS
 // game.

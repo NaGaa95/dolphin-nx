@@ -753,6 +753,11 @@ if(ENABLE_VULKAN)
   endif()
 endif()
 
+if(DOLPHIN_SWITCH)
+  # Lossless Scaling 3.3's shaders and LSFG 4, for the Vulkan and the Deko3D frame generation.
+  add_subdirectory(Externals/lsfg-shared)
+endif()
+
 if(ENABLE_DEKO3D)
   include(Deko3D)
   if(DOLPHIN_SWITCH2)

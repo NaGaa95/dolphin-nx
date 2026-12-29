@@ -1116,9 +1116,9 @@ void Presenter::UpdateFrameGenerator()
 
   if (prepared_flag && !enabled)
   {
-    // Keep the selected (performance, fp16) shader variant pre-warmed while off so toggling LSFG
+    // Keep the selected (performance, fp16, lsfg4) shader variant pre-warmed while off so toggling LSFG
     // in the Quick Menu activates immediately without a Preparing stall.
-    Deko3D::FrameGeneration::StartPrewarm(settings.performance, settings.fp16);
+    Deko3D::FrameGeneration::StartPrewarm(settings.performance, settings.fp16, settings.lsfg4);
     DolphinSwitch::FrameGeneration::SetDekoPreparing(false);
   }
   else if (enabled)
@@ -1128,10 +1128,12 @@ void Presenter::UpdateFrameGenerator()
     desired.flow_scale = settings.flow_scale > 0.75f ? 1 : settings.flow_scale > 0.375f ? 2 : 4;
     desired.performance = settings.performance;
     desired.fp16 = settings.fp16;
+    desired.lsfg4 = settings.lsfg4;
 
     Deko3D::FrameGeneration::PreparedCacheEntry entry;
     const auto prewarm_state =
-        Deko3D::FrameGeneration::PollPrepared(desired.performance, desired.fp16, &entry);
+        Deko3D::FrameGeneration::PollPrepared(desired.performance, desired.fp16, desired.lsfg4,
+                                              &entry);
     if (prewarm_state == Deko3D::FrameGeneration::PrewarmState::Preparing)
     {
       DolphinSwitch::FrameGeneration::SetDekoPreparing(true);

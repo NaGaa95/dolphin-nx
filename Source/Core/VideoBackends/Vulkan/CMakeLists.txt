@@ -69,6 +69,7 @@ if(DOLPHIN_SWITCH)
     "${_lsfg_root}/lsfg-vk-backend/src/shaderchains/gamma0.cpp"
     "${_lsfg_root}/lsfg-vk-backend/src/shaderchains/gamma1.cpp"
     "${_lsfg_root}/lsfg-vk-backend/src/shaderchains/generate.cpp"
+    "${_lsfg_root}/lsfg-vk-backend/src/shaderchains/lsfg4.cpp"
     "${_lsfg_root}/lsfg-vk-backend/src/shaderchains/mipmaps.cpp"
   )
   target_include_directories(dolphin_switch_lsfg PUBLIC
@@ -85,7 +86,7 @@ if(DOLPHIN_SWITCH)
   # Dolphin's Vulkan entry points are PFN variables: the vendored backend uses the same
   # no-prototypes ABI, so LTO does not merge them with Vulkan's function declarations.
   target_compile_definitions(dolphin_switch_lsfg PRIVATE USE_VULKAN=1 VK_NO_PROTOTYPES=1)
-  target_link_libraries(dolphin_switch_lsfg PRIVATE common)
+  target_link_libraries(dolphin_switch_lsfg PRIVATE common lsfg-shared)
 
   target_sources(videovulkan PRIVATE
     LSFG.cpp

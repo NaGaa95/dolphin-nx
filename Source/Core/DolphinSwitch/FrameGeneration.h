@@ -25,6 +25,7 @@ struct RuntimeSettings
   float flow_scale = 0.25f;
 #endif
   bool performance = true;
+  bool lsfg4 = false;         // LSFG 4 if Lossless.dll has it, else LSFG 3.1
   bool high_refresh = false;  // Switch 2 docked 120 Hz option
   bool fp16 = false;          // Switch 2 only (forced false on Switch 1)
 };
@@ -40,6 +41,8 @@ struct MakoPostConfig
 // The Lossless.dll in use: the shared one when it is there, else Dolphin's own.
 const char* GetDllPath();
 bool IsDllInstalled();
+// Whether it has shaders in half precision: Lossless Scaling 3.3 and later do not. Reads the file.
+bool DllHasFp16();
 // Moves Dolphin's own Lossless.dll to the shared folder, unless that has one already.
 void ShareDll();
 bool AreDekoShadersPrepared();

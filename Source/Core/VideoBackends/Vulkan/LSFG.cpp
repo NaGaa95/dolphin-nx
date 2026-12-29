@@ -57,6 +57,7 @@ struct SessionState
   std::uint32_t runtime_capacity = 0;
   float runtime_flow_scale = 0.0f;
   bool runtime_performance = true;
+  bool runtime_lsfg4 = false;
   bool runtime_fp16 = false;
   bool generated_last = false;
   bool pending_reset = false;
@@ -125,7 +126,8 @@ bool TryCreateRuntimeLocked(VkQueue queue,
 
   if (s_state.runtime &&
       (s_state.runtime_capacity != capacity || s_state.runtime_flow_scale != settings.flow_scale ||
-       s_state.runtime_performance != settings.performance || s_state.runtime_fp16 != allow_fp16))
+       s_state.runtime_performance != settings.performance ||
+       s_state.runtime_lsfg4 != settings.lsfg4 || s_state.runtime_fp16 != allow_fp16))
   {
     DestroyRuntimeLocked();
     s_state.initialization_attempted = false;
@@ -155,6 +157,7 @@ bool TryCreateRuntimeLocked(VkQueue queue,
       .performance_mode = settings.performance,
       .max_generated_frames = capacity,
       .allow_fp16 = allow_fp16,
+      .allow_lsfg4 = settings.lsfg4,
   };
   s_state.runtime = lsfg_nx_create(&create_info);
   if (!s_state.runtime)
@@ -167,6 +170,7 @@ bool TryCreateRuntimeLocked(VkQueue queue,
   s_state.runtime_capacity = capacity;
   s_state.runtime_flow_scale = settings.flow_scale;
   s_state.runtime_performance = settings.performance;
+  s_state.runtime_lsfg4 = settings.lsfg4;
   s_state.runtime_fp16 = allow_fp16;
   INFO_LOG_FMT(VIDEO, "LSFG [VK]: ready at {}x{} (cap {}x, flow {}, {}, {})", s_state.extent.width,
                s_state.extent.height, capacity + 1u, settings.flow_scale,

@@ -93,10 +93,13 @@ namespace lsfgvk::backend {
 
         /// Create an instance on an application-owned Vulkan device. This is
         /// used by the Horizon port, where external-memory FDs do not exist.
+        ///
+        /// @param allowLsfg4 Whether to use LSFG 4 if the DLL has it (Lossless Scaling 3.3 and later).
         Instance(
             const BorrowedDevice& device,
             const std::filesystem::path& shaderDllPath,
-            bool allowLowPrecision
+            bool allowLowPrecision,
+            bool allowLsfg4 = false
         );
 
         ///
@@ -150,9 +153,7 @@ namespace lsfgvk::backend {
         ///
         void scheduleFrames(Context& context);
 
-        /// Record capture-dependent frame-generation passes into an already recording command
-        /// buffer. Same-queue embedders use this to avoid the backend's intermediate submissions
-        /// and CPU fence wait while retaining scheduleFrames() for the external-memory API.
+        /// Record same-queue generation passes without intermediate submissions or CPU waits.
         void recordFrame(Context& context, const vk::CommandBuffer& commandBuffer);
 
         /// Record same-queue generation passes for a dynamic subset (0..capacity) of frames at
@@ -166,6 +167,9 @@ namespace lsfgvk::backend {
         /// @param context Context to close.
         ///
         void closeContext(const Context& context);
+
+        /// Whether LSFG 4 is used, and not LSFG 3.1.
+        [[nodiscard]] bool usesLsfg4() const;
 
         /// Accessors used by an in-process presentation bridge.
         [[nodiscard]] const vk::Vulkan& vulkan() const;

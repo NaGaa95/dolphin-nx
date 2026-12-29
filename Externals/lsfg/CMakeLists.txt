@@ -73,4 +73,4 @@ PRIVATE
 set_target_properties(lsfg PROPERTIES CXX_STANDARD 20 CXX_EXTENSIONS OFF)
 target_compile_options(lsfg PRIVATE -w)
 set_source_files_properties(src/translate.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;-fno-lto")
-target_link_libraries(lsfg PRIVATE lsfg_spirv_cross uam)
+target_link_libraries(lsfg PRIVATE lsfg-shared lsfg_spirv_cross uam)

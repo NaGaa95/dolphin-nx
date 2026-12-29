@@ -46,7 +46,7 @@ struct CacheSlot
 struct PrewarmManager
 {
   std::mutex mutex;
-  std::array<CacheSlot, 4> slots{};
+  std::array<CacheSlot, 8> slots{};
   std::thread worker;
   std::atomic_bool running{false};
   std::atomic_bool done{false};
@@ -60,14 +60,12 @@ struct PrewarmManager
 
 PrewarmManager s_prewarm;
 
-u32 SlotIndex(bool performance, bool fp16)
+u32 SlotIndex(bool performance, bool fp16, bool lsfg4)
 {
 #ifndef __SWITCH2__
-  (void)fp16;
-  return performance ? 1u : 0u;
-#else
-  return (performance ? 1u : 0u) | (fp16 ? 2u : 0u);
+  fp16 = false;
 #endif
+  return (performance ? 1u : 0u) | (fp16 ? 2u : 0u) | (lsfg4 ? 4u : 0u);
 }
 
 std::string Describe(lsfg::ErrorCode code)
@@ -113,22 +111,38 @@ bool HasUsableManifest(const std::string& directory, lsfg::cache::Precision expe
          header.shader_precision == static_cast<u32>(expected_precision);
 }
 
-u32 CountModules(std::span<const u8> image, bool performance, lsfg::shaders::Precision precision)
+// Whether LSFG 4 can run: its shaders are prepared already, or the DLL has them.
+bool HasLsfg4(std::vector<u8>& dll_bytes, bool& dll_loaded)
+{
+  if (HasUsableManifest(GetCacheDirectory(false, false, true), lsfg::cache::Precision::high))
+    return true;
+  if (!dll_loaded)
+  {
+    dll_bytes = ReadDll();
+    dll_loaded = true;
+  }
+  return !dll_bytes.empty() && lsfg::shaders::has_lsfg4(dll_bytes);
+}
+
+u32 CountModules(std::span<const u8> image, bool performance, bool lsfg4)
 {
   lsfg::pe::ResourceTable table;
   lsfg::shaders::ShaderSet set;
   std::vector<lsfg::shaders::ModuleRequest> requests;
   if (!lsfg::succeeded(lsfg::pe::enumerate_resources(image, table)) ||
-      !lsfg::succeeded(lsfg::shaders::identify(image, table.resources, set)) ||
-      !lsfg::succeeded(lsfg::shaders::required_modules(set, precision, performance, requests)))
+      !lsfg::succeeded(lsfg4 ? lsfg::shaders::required_lsfg4_modules(image, table.resources, set,
+                                                                     requests) :
+                               lsfg::shaders::identify(image, table.resources, set)) ||
+      (!lsfg4 && !lsfg::succeeded(lsfg::shaders::required_modules(
+                     set, lsfg::shaders::Precision::high, performance, requests))))
   {
     return 0;
   }
   return static_cast<u32>(requests.size());
 }
 
-std::string PrepareSet(std::span<const u8> image, bool performance, bool fp16, u32 compiled_before,
-                       u32 total, const PrepareProgress& progress,
+std::string PrepareSet(std::span<const u8> image, bool performance, bool fp16, bool lsfg4,
+                       u32 compiled_before, u32 total, const PrepareProgress& progress,
                        std::shared_ptr<lsfg::cache::Loaded>* out_loaded = nullptr,
                        bool yield_between_modules = false)
 {
@@ -137,7 +151,7 @@ std::string PrepareSet(std::span<const u8> image, bool performance, bool fp16, u
 #endif
   const lsfg::prepare::Options options{
       .precision = fp16 ? lsfg::shaders::Precision::low : lsfg::shaders::Precision::high,
-      .graph = {.performance = performance},
+      .graph = {.performance = performance, .lsfg4 = lsfg4},
   };
 
   u32 compiled = compiled_before;
@@ -154,7 +168,7 @@ std::string PrepareSet(std::span<const u8> image, bool performance, bool fp16, u
   if (!lsfg::succeeded(prepared))
     return Describe(prepared);
 
-  const std::string directory = GetCacheDirectory(performance, fp16);
+  const std::string directory = GetCacheDirectory(performance, fp16, lsfg4);
   File::CreateFullPath(directory + DIR_SEP);
   if (const lsfg::ErrorCode written = lsfg::cache::write(directory, result.contents);
       !lsfg::succeeded(written))
@@ -176,8 +190,9 @@ std::string PrepareSet(std::span<const u8> image, bool performance, bool fp16, u
   return {};
 }
 
-bool TryLoadOrCompile(bool performance, bool fp16, std::vector<u8>& dll_bytes, bool& dll_loaded,
-                      PreparedCacheEntry& out, std::string& out_error, bool& out_cache_hit)
+bool TryLoadOrCompile(bool performance, bool fp16, bool lsfg4, std::vector<u8>& dll_bytes,
+                      bool& dll_loaded, PreparedCacheEntry& out, std::string& out_error,
+                      bool& out_cache_hit)
 {
 #ifndef __SWITCH2__
   fp16 = false;
@@ -185,7 +200,7 @@ bool TryLoadOrCompile(bool performance, bool fp16, std::vector<u8>& dll_bytes, b
   out_cache_hit = false;
   const auto expected_precision =
       fp16 ? lsfg::cache::Precision::low : lsfg::cache::Precision::high;
-  const std::string directory = GetCacheDirectory(performance, fp16);
+  const std::string directory = GetCacheDirectory(performance, fp16, lsfg4);
   auto loaded = std::make_shared<lsfg::cache::Loaded>();
   if (HasUsableManifest(directory, expected_precision) &&
       lsfg::succeeded(lsfg::cache::read(directory, *loaded)))
@@ -193,6 +208,7 @@ bool TryLoadOrCompile(bool performance, bool fp16, std::vector<u8>& dll_bytes, b
     out.directory = directory;
     out.loaded = std::move(loaded);
     out.used_fp16 = fp16;
+    out.used_lsfg4 = lsfg4;
     out.error.clear();
     out_cache_hit = true;
     return true;
@@ -211,7 +227,7 @@ bool TryLoadOrCompile(bool performance, bool fp16, std::vector<u8>& dll_bytes, b
 
   std::shared_ptr<lsfg::cache::Loaded> compiled;
   std::string error =
-      PrepareSet(dll_bytes, performance, fp16, 0, 0, nullptr, &compiled, true);
+      PrepareSet(dll_bytes, performance, fp16, lsfg4, 0, 0, nullptr, &compiled, true);
   if (!error.empty())
   {
     out_error = std::move(error);
@@ -221,6 +237,7 @@ bool TryLoadOrCompile(bool performance, bool fp16, std::vector<u8>& dll_bytes, b
   out.directory = directory;
   out.loaded = std::move(compiled);
   out.used_fp16 = fp16;
+  out.used_lsfg4 = lsfg4;
   out.error.clear();
   return true;
 }
@@ -255,12 +272,12 @@ void ReapFinishedWorkerLocked()
   }
 }
 
-void LaunchWorkerLocked(bool performance, bool request_fp16)
+void LaunchWorkerLocked(bool performance, bool request_fp16, bool request_lsfg4)
 {
 #ifndef __SWITCH2__
   request_fp16 = false;
 #endif
-  const u32 idx = SlotIndex(performance, request_fp16);
+  const u32 idx = SlotIndex(performance, request_fp16, request_lsfg4);
   s_prewarm.active_slot = idx;
   s_prewarm.active_performance = performance;
   s_prewarm.active_fp16 = request_fp16;
@@ -270,7 +287,7 @@ void LaunchWorkerLocked(bool performance, bool request_fp16)
   s_prewarm.pending_result = {};
   s_prewarm.running.store(true, std::memory_order_release);
 
-  s_prewarm.worker = std::thread([performance, request_fp16]() {
+  s_prewarm.worker = std::thread([performance, request_fp16, request_lsfg4]() {
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<u8> dll_bytes;
     bool dll_loaded = false;
@@ -278,12 +295,15 @@ void LaunchWorkerLocked(bool performance, bool request_fp16)
     std::string error;
     bool cache_hit = false;
     bool ok = false;
+    const bool lsfg4 = request_lsfg4 && HasLsfg4(dll_bytes, dll_loaded);
 
 #ifdef __SWITCH2__
-    if (request_fp16 && !s_prewarm.cancel.load(std::memory_order_acquire))
+    // (LSFG 4's shaders have one precision only)
+    if (request_fp16 && !lsfg4 && !s_prewarm.cancel.load(std::memory_order_acquire))
     {
       std::string fp16_error;
-      ok = TryLoadOrCompile(performance, true, dll_bytes, dll_loaded, entry, fp16_error, cache_hit);
+      ok = TryLoadOrCompile(performance, true, false, dll_bytes, dll_loaded, entry, fp16_error,
+                            cache_hit);
       if (!ok && !s_prewarm.cancel.load(std::memory_order_acquire))
       {
         WARN_LOG_FMT(VIDEO, "LSFG [DK3D]: FP16 shader preparation failed ({}); falling back to FP32",
@@ -293,7 +313,8 @@ void LaunchWorkerLocked(bool performance, bool request_fp16)
 #endif
     if (!ok && !s_prewarm.cancel.load(std::memory_order_acquire))
     {
-      ok = TryLoadOrCompile(performance, false, dll_bytes, dll_loaded, entry, error, cache_hit);
+      ok = TryLoadOrCompile(performance, false, lsfg4, dll_bytes, dll_loaded, entry, error,
+                            cache_hit);
       if (!ok)
         entry.error = std::move(error);
     }
@@ -305,8 +326,8 @@ void LaunchWorkerLocked(bool performance, bool request_fp16)
     {
       if (ok)
       {
-        INFO_LOG_FMT(VIDEO, "LSFG [DK3D]: shaders ready in {} ({}, {}, cache {}, {} ms)",
-                     entry.directory, performance ? "performance" : "quality",
+        INFO_LOG_FMT(VIDEO, "LSFG [DK3D]: LSFG {} shaders ready in {} ({}, {}, cache {}, {} ms)",
+                     entry.used_lsfg4 ? "4" : "3.1", entry.directory, performance ? "performance" : "quality",
                      entry.used_fp16 ? "fp16" : "fp32", cache_hit ? "HIT" : "MISS", elapsed_ms);
       }
       else
@@ -335,10 +356,12 @@ std::string GetDllPath()
   return DolphinSwitch::FrameGeneration::GetDllPath();
 }
 
-std::string GetCacheDirectory(bool performance, bool fp16)
+std::string GetCacheDirectory(bool performance, bool fp16, bool lsfg4)
 {
 #ifdef __SWITCH2__
   // (uam2rt's Ampere code, apart from the Switch's: one SD card can serve both consoles)
+  if (lsfg4)
+    return GetDirectory() + "Cache-nx2" DIR_SEP "LSFG4";
   std::string dir = GetDirectory() +
                     (performance ? "Cache-nx2" DIR_SEP "Performance" : "Cache-nx2" DIR_SEP "Quality");
   if (fp16)
@@ -346,14 +369,28 @@ std::string GetCacheDirectory(bool performance, bool fp16)
   return dir;
 #else
   (void)fp16;
+  if (lsfg4)
+    return GetDirectory() + "Cache" DIR_SEP "LSFG4";
   return GetDirectory() + (performance ? "Cache" DIR_SEP "Performance" : "Cache" DIR_SEP "Quality");
 #endif
 }
 
-ShaderStatus GetShaderStatus()
+namespace
 {
-  if (HasUsableManifest(GetCacheDirectory(false, false), lsfg::cache::Precision::high) &&
-      HasUsableManifest(GetCacheDirectory(true, false), lsfg::cache::Precision::high))
+bool AreLsfg31ShadersPrepared()
+{
+  return HasUsableManifest(GetCacheDirectory(false, false), lsfg::cache::Precision::high) &&
+         HasUsableManifest(GetCacheDirectory(true, false), lsfg::cache::Precision::high);
+}
+}  // namespace
+
+ShaderStatus GetShaderStatus(bool request_lsfg4)
+{
+  std::vector<u8> dll_bytes;
+  bool dll_loaded = false;
+  if (request_lsfg4 && HasLsfg4(dll_bytes, dll_loaded) ?
+          HasUsableManifest(GetCacheDirectory(false, false, true), lsfg::cache::Precision::high) :
+          AreLsfg31ShadersPrepared())
   {
     return ShaderStatus::Prepared;
   }
@@ -362,14 +399,23 @@ ShaderStatus GetShaderStatus()
   return ShaderStatus::NotPrepared;
 }
 
-std::string PrepareShaders(const PrepareProgress& progress)
+std::string PrepareShaders(bool request_lsfg4, const PrepareProgress& progress)
 {
   const std::vector<u8> image = ReadDll();
   if (image.empty())
     return fmt::format("Lossless.dll could not be read from {}", GetDllPath());
 
-  const u32 quality_modules = CountModules(image, false, lsfg::shaders::Precision::high);
-  const u32 performance_modules = CountModules(image, true, lsfg::shaders::Precision::high);
+  if (request_lsfg4 && lsfg::shaders::has_lsfg4(image))
+  {
+    const u32 total = CountModules(image, false, true);
+    const Common::HorizonClocks::ScopedCpuBoost boost;
+    if (progress)
+      progress(0, total);
+    return PrepareSet(image, false, false, true, 0, total, progress);
+  }
+
+  const u32 quality_modules = CountModules(image, false, false);
+  const u32 performance_modules = CountModules(image, true, false);
   if (quality_modules == 0 || performance_modules == 0)
     return Describe(lsfg::ErrorCode::shader_set_unknown);
 
@@ -379,9 +425,10 @@ std::string PrepareShaders(const PrepareProgress& progress)
   if (progress)
     progress(0, total);
 
-  if (std::string error = PrepareSet(image, false, false, 0, total, progress); !error.empty())
+  if (std::string error = PrepareSet(image, false, false, false, 0, total, progress);
+      !error.empty())
     return error;
-  if (std::string error = PrepareSet(image, true, false, quality_modules, total, progress);
+  if (std::string error = PrepareSet(image, true, false, false, quality_modules, total, progress);
       !error.empty())
   {
     return error;
@@ -391,12 +438,13 @@ std::string PrepareShaders(const PrepareProgress& progress)
   return {};
 }
 
-void StartPrewarm(bool performance, bool request_fp16)
+void StartPrewarm(bool performance, bool request_fp16, bool request_lsfg4)
 {
-  (void)PollPrepared(performance, request_fp16, nullptr);
+  (void)PollPrepared(performance, request_fp16, request_lsfg4, nullptr);
 }
 
-PrewarmState PollPrepared(bool performance, bool request_fp16, PreparedCacheEntry* out)
+PrewarmState PollPrepared(bool performance, bool request_fp16, bool request_lsfg4,
+                          PreparedCacheEntry* out)
 {
 #ifndef __SWITCH2__
   request_fp16 = false;
@@ -404,7 +452,7 @@ PrewarmState PollPrepared(bool performance, bool request_fp16, PreparedCacheEntr
   std::lock_guard lock{s_prewarm.mutex};
   ReapFinishedWorkerLocked();
 
-  const u32 idx = SlotIndex(performance, request_fp16);
+  const u32 idx = SlotIndex(performance, request_fp16, request_lsfg4);
   const CacheSlot& slot = s_prewarm.slots[idx];
   if (slot.ready)
   {
@@ -426,11 +474,12 @@ PrewarmState PollPrepared(bool performance, bool request_fp16, PreparedCacheEntr
     return PrewarmState::Preparing;
   }
 
-  LaunchWorkerLocked(performance, request_fp16);
+  LaunchWorkerLocked(performance, request_fp16, request_lsfg4);
   return PrewarmState::Preparing;
 }
 
-bool GetCachedPrepared(bool performance, bool request_fp16, PreparedCacheEntry& out)
+bool GetCachedPrepared(bool performance, bool request_fp16, bool request_lsfg4,
+                       PreparedCacheEntry& out)
 {
 #ifndef __SWITCH2__
   request_fp16 = false;
@@ -438,7 +487,7 @@ bool GetCachedPrepared(bool performance, bool request_fp16, PreparedCacheEntry& 
   std::lock_guard lock{s_prewarm.mutex};
   ReapFinishedWorkerLocked();
 
-  const CacheSlot& slot = s_prewarm.slots[SlotIndex(performance, request_fp16)];
+  const CacheSlot& slot = s_prewarm.slots[SlotIndex(performance, request_fp16, request_lsfg4)];
   if (!slot.ready)
     return false;
   out = slot.entry;
