@@ -19,7 +19,7 @@
 #include <vector>
 
 #ifndef DOLPHIN_SWITCH_RELEASE_VERSION
-#define DOLPHIN_SWITCH_RELEASE_VERSION "1.2.5"
+#define DOLPHIN_SWITCH_RELEASE_VERSION "1.2.6"
 #endif
 
 namespace DolphinSwitch::CoverDownload
