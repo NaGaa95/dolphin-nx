@@ -216,6 +216,7 @@ PRIVATE
   CURL::libcurl
   FatFs
   spng::spng
+  ZLIB::ZLIB
   ${VTUNE_LIBRARIES}
 )
 

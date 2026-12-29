@@ -4,7 +4,14 @@
 #include "Core/HW/EXI/BBA/BuiltIn.h"
 
 #include <bit>
+#include <map>
+#include <mutex>
 #include <optional>
+#include <thread>
+#include <vector>
+
+#include <fmt/ranges.h>
+
 #include "SFML/Network/IpAddress.hpp"
 #include "SFML/Network/Socket.hpp"
 
@@ -17,6 +24,7 @@
 #endif
 
 #include "Common/BitUtils.h"
+#include "Common/Flag.h"
 #include "Common/Logging/Log.h"
 #include "Common/MsgHandler.h"
 #include "Common/Network.h"
@@ -71,7 +79,67 @@ void SetIPIdentification(u8* ptr, std::size_t size, u16 value)
 
 namespace ExpansionInterface
 {
-bool CEXIETHERNET::BuiltInBBAInterface::Activate()
+class BuiltInBBAInterface : public CEXIETHERNET::NetworkInterface
+{
+public:
+  BuiltInBBAInterface(CEXIETHERNET* eth_ref, std::string dns_ip, std::string local_ip)
+      : NetworkInterface(eth_ref), m_dns_ip(std::move(dns_ip)), m_local_ip(std::move(local_ip))
+  {
+  }
+  bool Activate() override;
+  void Deactivate() override;
+  bool IsActivated() override;
+  bool SendFrame(const u8* frame, u32 size) override;
+  bool RecvInit() override;
+  void RecvStart() override;
+  void RecvStop() override;
+
+private:
+  std::string m_mac_id;
+  std::string m_dns_ip;
+  bool m_active = false;
+  u16 m_ip_frame_id = 0;
+  u8 m_queue_read = 0;
+  u8 m_queue_write = 0;
+  std::array<std::vector<u8>, 16> m_queue_data;
+  std::mutex m_mtx;
+  std::string m_local_ip;
+  u32 m_current_ip = 0;
+  Common::IPAddress m_subnet_mask{};
+  Common::MACAddress m_current_mac{};
+  u32 m_router_ip = 0;
+  Common::MACAddress m_router_mac{};
+  std::map<u32, Common::MACAddress> m_arp_table;
+  sf::TcpListener m_upnp_httpd;
+#if defined(WIN32) || defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) ||          \
+    defined(__OpenBSD__) || defined(__NetBSD__) || defined(__HAIKU__) || defined(__SWITCH__)
+  NetworkRef m_network_ref;
+  std::thread m_read_thread;
+  Common::Flag m_read_enabled;
+  Common::Flag m_read_thread_shutdown;
+  static void ReadThreadHandler(BuiltInBBAInterface* self);
+#endif
+  void WriteToQueue(std::vector<u8> data);
+  bool WillQueueOverrun() const;
+  void PollData(std::size_t* datasize);
+  std::optional<std::vector<u8>> TryGetDataFromSocket(StackRef* ref);
+
+  void HandleARP(const Common::ARPPacket& packet);
+  void HandleDHCP(const Common::UDPPacket& packet);
+  void HandleTCPFrame(const Common::TCPPacket& packet);
+  void InitUDPPort(u16 port);
+  void HandleUDPFrame(const Common::UDPPacket& packet);
+  void HandleUPnPClient();
+  const Common::MACAddress& ResolveAddress(u32 inet_ip);
+};
+
+std::unique_ptr<CEXIETHERNET::NetworkInterface>
+CreateBuiltInBBAInterface(CEXIETHERNET* eth_ref, std::string dns_ip, std::string local_ip)
+{
+  return std::make_unique<BuiltInBBAInterface>(eth_ref, std::move(dns_ip), std::move(local_ip));
+}
+
+bool BuiltInBBAInterface::Activate()
 {
   if (IsActivated())
     return true;
@@ -83,15 +151,38 @@ bool CEXIETHERNET::BuiltInBBAInterface::Activate()
   // Workaround to get the host IP (might not be accurate)
   // TODO: Fix the JNI crash and use GetSystemDefaultInterface()
   //  - https://pastebin.com/BFpmnxby (see https://dolp.in/pr10920)
-  const u32 ip = sf::IpAddress::resolve(m_local_ip)
-                     .value_or(sf::IpAddress::getLocalAddress().value_or(sf::IpAddress::Any))
-                     .toInteger();
+  const auto ipaddr = sf::IpAddress::resolve(m_local_ip)
+                          .value_or(sf::IpAddress::getLocalAddress().value_or(sf::IpAddress::Any));
+  const u32 ip = ipaddr.toInteger();
+
   m_current_ip = htonl(ip);
+
+  const auto mask_result = Common::GetSubnetMask(std::bit_cast<Common::IPAddress>(m_current_ip));
+  if (!mask_result.has_value())
+    ERROR_LOG_FMT(SP1, "Failed to determine network prefix length, assuming 24.");
+
+  // Fallback to a /24 network prefix.
+  static constexpr Common::IPAddress fallback_subnet_mask = {0xff, 0xff, 0xff, 0x00};
+  m_subnet_mask = mask_result.value_or(fallback_subnet_mask);
+
+  const u32 netmask = ntohl(std::bit_cast<u32>(m_subnet_mask));
+
   m_current_mac = Common::BitCastPtr<Common::MACAddress>(&m_eth_ref->mBbaMem[BBA_NAFR_PAR0]);
   m_arp_table[m_current_ip] = m_current_mac;
-  m_router_ip = (m_current_ip & 0xFFFFFF) | 0x01000000;
+
+  // The router IP is assumed to be the first IP on the network.
+  // TODO: Properly determine the router IP.
+  m_router_ip = htonl((ip & netmask) | 1u);
   m_router_mac = Common::GenerateMacAddress(Common::MACConsumer::BBA);
   m_arp_table[m_router_ip] = m_router_mac;
+
+  const auto network_prefix_length = std::countl_one(netmask);
+  INFO_LOG_FMT(SP1, "Network: {}/{} IP: {} Router: {}",
+               fmt::join(Common::AsU8Span(htonl(ip & netmask)), "."), network_prefix_length,
+               fmt::join(Common::AsU8Span(m_current_ip), "."),
+               fmt::join(Common::AsU8Span(m_router_ip), "."));
+  INFO_LOG_FMT(SP1, "MAC: {} Router MAC: {}", Common::MacAddressToString(m_current_mac),
+               Common::MacAddressToString(m_router_mac));
 
   m_network_ref.Clear();
 
@@ -101,7 +192,7 @@ bool CEXIETHERNET::BuiltInBBAInterface::Activate()
   return RecvInit();
 }
 
-void CEXIETHERNET::BuiltInBBAInterface::Deactivate()
+void BuiltInBBAInterface::Deactivate()
 {
   // Is the BBA Active? If not skip shutdown
   if (!IsActivated())
@@ -120,12 +211,12 @@ void CEXIETHERNET::BuiltInBBAInterface::Deactivate()
     m_read_thread.join();
 }
 
-bool CEXIETHERNET::BuiltInBBAInterface::IsActivated()
+bool BuiltInBBAInterface::IsActivated()
 {
   return m_active;
 }
 
-void CEXIETHERNET::BuiltInBBAInterface::WriteToQueue(std::vector<u8> data)
+void BuiltInBBAInterface::WriteToQueue(std::vector<u8> data)
 {
   m_queue_data[m_queue_write] = std::move(data);
   const u8 next_write_index = (m_queue_write + 1) & 15;
@@ -135,12 +226,12 @@ void CEXIETHERNET::BuiltInBBAInterface::WriteToQueue(std::vector<u8> data)
     WARN_LOG_FMT(SP1, "BBA queue overrun, data might be lost");
 }
 
-bool CEXIETHERNET::BuiltInBBAInterface::WillQueueOverrun() const
+bool BuiltInBBAInterface::WillQueueOverrun() const
 {
   return ((m_queue_write + 1) & 15) == m_queue_read;
 }
 
-void CEXIETHERNET::BuiltInBBAInterface::PollData(std::size_t* datasize)
+void BuiltInBBAInterface::PollData(std::size_t* datasize)
 {
   for (auto& net_ref : m_network_ref)
   {
@@ -189,7 +280,7 @@ void CEXIETHERNET::BuiltInBBAInterface::PollData(std::size_t* datasize)
   }
 }
 
-void CEXIETHERNET::BuiltInBBAInterface::HandleARP(const Common::ARPPacket& packet)
+void BuiltInBBAInterface::HandleARP(const Common::ARPPacket& packet)
 {
   const auto& [hwdata, arpdata] = packet;
   if (arpdata.sender_address == m_current_mac && arpdata.sender_ip == 0 &&
@@ -204,7 +295,7 @@ void CEXIETHERNET::BuiltInBBAInterface::HandleARP(const Common::ARPPacket& packe
   WriteToQueue(response.Build());
 }
 
-void CEXIETHERNET::BuiltInBBAInterface::HandleDHCP(const Common::UDPPacket& packet)
+void BuiltInBBAInterface::HandleDHCP(const Common::UDPPacket& packet)
 {
   const auto& [hwdata, ip, udp_header, ip_options, data] = packet;
   const Common::DHCPPacket dhcp(packet.data);
@@ -218,9 +309,8 @@ void CEXIETHERNET::BuiltInBBAInterface::HandleDHCP(const Common::UDPPacket& pack
   to.sin_family = IPPROTO_UDP;
   to.sin_port = udp_header.source_port;
 
-  const u8* router_ip_ptr = reinterpret_cast<const u8*>(&m_router_ip);
-  const std::vector<u8> ip_part(router_ip_ptr, router_ip_ptr + sizeof(m_router_ip));
-
+  const auto router_ip = Common::AsU8Span(m_router_ip);
+  const u32 broadcast_ip = m_current_ip | ~std::bit_cast<u32>(m_subnet_mask);
   constexpr auto timeout_24h = std::to_array<u8>({0, 1, 0x51, 0x80});
 
   Common::DHCPPacket reply;
@@ -232,24 +322,23 @@ void CEXIETHERNET::BuiltInBBAInterface::HandleDHCP(const Common::UDPPacket& pack
   (dhcp.options.size() == 0 || dhcp.options[0].size() < 2 || dhcp.options[0].at(2) == 1) ?
       reply.AddOption(53, {2}) :  // default, send a suggestion
       reply.AddOption(53, {5});
-  reply.AddOption(54, ip_part);                                    // dhcp server ip
-  reply.AddOption(51, timeout_24h);                                // lease time 24h
-  reply.AddOption(58, timeout_24h);                                // renewal time
-  reply.AddOption(59, timeout_24h);                                // rebind time
-  reply.AddOption(1, {255, 255, 255, 0});                          // submask
-  reply.AddOption(28, {ip_part[0], ip_part[1], ip_part[2], 255});  // broadcast ip
-  reply.AddOption(6, ip_part);                                     // dns server
-  reply.AddOption(15, {0x6c, 0x61, 0x6e});                         // domain name "lan"
-  reply.AddOption(3, ip_part);                                     // router ip
-  reply.AddOption(255, {});                                        // end
+  reply.AddOption(54, router_ip);                       // dhcp server ip
+  reply.AddOption(51, timeout_24h);                     // lease time 24h
+  reply.AddOption(58, timeout_24h);                     // renewal time
+  reply.AddOption(59, timeout_24h);                     // rebind time
+  reply.AddOption(1, m_subnet_mask);                    // submask
+  reply.AddOption(28, Common::AsU8Span(broadcast_ip));  // broadcast ip
+  reply.AddOption(6, router_ip);                        // dns server
+  reply.AddOption(15, {0x6c, 0x61, 0x6e});              // domain name "lan"
+  reply.AddOption(3, router_ip);                        // router ip
+  reply.AddOption(255, {});                             // end
 
   const Common::UDPPacket response(m_current_mac, m_router_mac, from, to, reply.Build());
 
   WriteToQueue(response.Build());
 }
 
-std::optional<std::vector<u8>>
-CEXIETHERNET::BuiltInBBAInterface::TryGetDataFromSocket(StackRef* ref)
+std::optional<std::vector<u8>> BuiltInBBAInterface::TryGetDataFromSocket(StackRef* ref)
 {
   std::size_t datasize = 0;  // Set by socket.receive using a non-const reference
   unsigned short remote_port;
@@ -342,7 +431,7 @@ CEXIETHERNET::BuiltInBBAInterface::TryGetDataFromSocket(StackRef* ref)
   return std::nullopt;
 }
 
-void CEXIETHERNET::BuiltInBBAInterface::HandleTCPFrame(const Common::TCPPacket& packet)
+void BuiltInBBAInterface::HandleTCPFrame(const Common::TCPPacket& packet)
 {
   const auto& [hwdata, ip_header, tcp_header, ip_options, tcp_options, data] = packet;
   StackRef* ref = m_network_ref.GetTCPSlot(tcp_header.source_port, tcp_header.destination_port,
@@ -463,7 +552,7 @@ void CEXIETHERNET::BuiltInBBAInterface::HandleTCPFrame(const Common::TCPPacket& 
 
 // This is a little hack, some games open a UDP port
 // and listen to it. We open it on our side manually.
-void CEXIETHERNET::BuiltInBBAInterface::InitUDPPort(u16 port)
+void BuiltInBBAInterface::InitUDPPort(u16 port)
 {
   StackRef* ref = m_network_ref.GetAvailableSlot(htons(port));
   if (ref == nullptr || ref->ip != 0)
@@ -488,7 +577,7 @@ void CEXIETHERNET::BuiltInBBAInterface::InitUDPPort(u16 port)
   }
 }
 
-void CEXIETHERNET::BuiltInBBAInterface::HandleUDPFrame(const Common::UDPPacket& packet)
+void BuiltInBBAInterface::HandleUDPFrame(const Common::UDPPacket& packet)
 {
   const auto& [hwdata, ip_header, udp_header, ip_options, data] = packet;
   sf::IpAddress target = sf::IpAddress::Any;
@@ -542,7 +631,7 @@ void CEXIETHERNET::BuiltInBBAInterface::HandleUDPFrame(const Common::UDPPacket& 
   (void)ref->udp_socket.send(data.data(), data.size(), target, ntohs(udp_header.destination_port));
 }
 
-void CEXIETHERNET::BuiltInBBAInterface::HandleUPnPClient()
+void BuiltInBBAInterface::HandleUPnPClient()
 {
   StackRef* ref = m_network_ref.GetAvailableSlot(0);
   if (ref == nullptr || m_upnp_httpd.accept(ref->tcp_socket) != sf::Socket::Status::Done)
@@ -591,7 +680,7 @@ void CEXIETHERNET::BuiltInBBAInterface::HandleUPnPClient()
   WriteToQueue(result.Build());
 }
 
-const Common::MACAddress& CEXIETHERNET::BuiltInBBAInterface::ResolveAddress(u32 inet_ip)
+const Common::MACAddress& BuiltInBBAInterface::ResolveAddress(u32 inet_ip)
 {
   auto it = m_arp_table.lower_bound(inet_ip);
   if (it != m_arp_table.end() && it->first == inet_ip)
@@ -606,7 +695,7 @@ const Common::MACAddress& CEXIETHERNET::BuiltInBBAInterface::ResolveAddress(u32 
   }
 }
 
-bool CEXIETHERNET::BuiltInBBAInterface::SendFrame(const u8* frame, u32 size)
+bool BuiltInBBAInterface::SendFrame(const u8* frame, u32 size)
 {
   std::lock_guard<std::mutex> lock(m_mtx);
   const Common::PacketView view(frame, size);
@@ -700,7 +789,7 @@ bool CEXIETHERNET::BuiltInBBAInterface::SendFrame(const u8* frame, u32 size)
   return true;
 }
 
-void CEXIETHERNET::BuiltInBBAInterface::ReadThreadHandler(CEXIETHERNET::BuiltInBBAInterface* self)
+void BuiltInBBAInterface::ReadThreadHandler(BuiltInBBAInterface* self)
 {
   std::size_t datasize = 0;
   while (!self->m_read_thread_shutdown.IsSet())
@@ -769,13 +858,13 @@ void CEXIETHERNET::BuiltInBBAInterface::ReadThreadHandler(CEXIETHERNET::BuiltInB
   }
 }
 
-bool CEXIETHERNET::BuiltInBBAInterface::RecvInit()
+bool BuiltInBBAInterface::RecvInit()
 {
   m_read_thread = std::thread(ReadThreadHandler, this);
   return true;
 }
 
-void CEXIETHERNET::BuiltInBBAInterface::RecvStart()
+void BuiltInBBAInterface::RecvStart()
 {
   if (m_read_enabled.IsSet())
     return;
@@ -784,7 +873,7 @@ void CEXIETHERNET::BuiltInBBAInterface::RecvStart()
   m_read_enabled.Set();
 }
 
-void CEXIETHERNET::BuiltInBBAInterface::RecvStop()
+void BuiltInBBAInterface::RecvStop()
 {
   m_read_enabled.Clear();
   m_network_ref.Clear();

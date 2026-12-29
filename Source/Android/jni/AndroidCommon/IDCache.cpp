@@ -107,6 +107,9 @@ static jfieldID s_riivolution_patches_pointer;
 static jclass s_wii_update_cb_class;
 static jmethodID s_wii_update_cb_run;
 
+static jclass s_nand_import_callback_class;
+static jmethodID s_nand_import_callback_run;
+
 static jclass s_control_class;
 static jfieldID s_control_pointer;
 static jmethodID s_control_constructor;
@@ -147,10 +150,6 @@ static jmethodID s_permission_handler_has_record_audio_permission;
 static jmethodID s_permission_handler_request_record_audio_permission;
 
 static jmethodID s_runnable_run;
-
-static jclass s_audio_utils_class;
-static jmethodID s_audio_utils_get_sample_rate;
-static jmethodID s_audio_utils_get_frames_per_buffer;
 
 static jclass s_title_database_class;
 static jfieldID s_title_database_pointer;
@@ -569,6 +568,16 @@ jmethodID GetWiiUpdateCallbackFunction()
   return s_wii_update_cb_run;
 }
 
+jclass GetNandImportCallbackClass()
+{
+  return s_nand_import_callback_class;
+}
+
+jmethodID GetNandImportCallbackFunction()
+{
+  return s_nand_import_callback_run;
+}
+
 jclass GetControlClass()
 {
   return s_control_class;
@@ -717,21 +726,6 @@ jmethodID GetPermissionHandlerRequestRecordAudioPermission()
 jmethodID GetRunnableRun()
 {
   return s_runnable_run;
-}
-
-jclass GetAudioUtilsClass()
-{
-  return s_audio_utils_class;
-}
-
-jmethodID GetAudioUtilsGetSampleRate()
-{
-  return s_audio_utils_get_sample_rate;
-}
-
-jmethodID GetAudioUtilsGetFramesPerBuffer()
-{
-  return s_audio_utils_get_frames_per_buffer;
 }
 
 jclass GetTitleDatabaseClass()
@@ -966,6 +960,13 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* reserved)
   s_wii_update_cb_run = env->GetMethodID(s_wii_update_cb_class, "run", "(IIJ)Z");
   env->DeleteLocalRef(wii_update_cb_class);
 
+  const jclass nand_import_callback_class =
+      env->FindClass("org/dolphinemu/dolphinemu/utils/NandImportCallback");
+  s_nand_import_callback_class =
+      reinterpret_cast<jclass>(env->NewGlobalRef(nand_import_callback_class));
+  s_nand_import_callback_run = env->GetMethodID(s_nand_import_callback_class, "run", "(ZII)Z");
+  env->DeleteLocalRef(nand_import_callback_class);
+
   const jclass control_class =
       env->FindClass("org/dolphinemu/dolphinemu/features/input/model/controlleremu/Control");
   s_control_class = reinterpret_cast<jclass>(env->NewGlobalRef(control_class));
@@ -1049,13 +1050,6 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* reserved)
   s_runnable_run = env->GetMethodID(runnable_class, "run", "()V");
   env->DeleteLocalRef(runnable_class);
 
-  const jclass audio_utils_class = env->FindClass("org/dolphinemu/dolphinemu/utils/AudioUtils");
-  s_audio_utils_class = reinterpret_cast<jclass>(env->NewGlobalRef(audio_utils_class));
-  s_audio_utils_get_sample_rate = env->GetStaticMethodID(audio_utils_class, "getSampleRate", "()I");
-  s_audio_utils_get_frames_per_buffer =
-      env->GetStaticMethodID(audio_utils_class, "getFramesPerBuffer", "()I");
-  env->DeleteLocalRef(audio_utils_class);
-
   const jclass title_database_class =
       env->FindClass("org/dolphinemu/dolphinemu/model/TitleDatabase");
   s_title_database_class = reinterpret_cast<jclass>(env->NewGlobalRef(title_database_class));
@@ -1108,7 +1102,6 @@ JNIEXPORT void JNI_OnUnload(JavaVM* vm, void* reserved)
   env->DeleteGlobalRef(s_core_device_control_class);
   env->DeleteGlobalRef(s_input_detector_class);
   env->DeleteGlobalRef(s_permission_handler_class);
-  env->DeleteGlobalRef(s_audio_utils_class);
   env->DeleteGlobalRef(s_emulation_activity_class);
 }
 }

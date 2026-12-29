@@ -238,6 +238,11 @@ void CPUInfo::Detect()
   bSHA1 = true;
   bSHA2 = true;
   bCRC32 = true;
+
+  int afp = 0;
+  size_t afp_len = sizeof(afp);
+  if (sysctlbyname("hw.optional.arm.FEAT_AFP", &afp, &afp_len, nullptr, 0) == 0)
+    bAFP = afp != 0;
 #elif defined(__SWITCH__)
 #ifdef __SWITCH2__
   // Six Cortex-A78C cores for the process (core mask 0x3F), with the Armv8.2 crypto and CRC extensions.

@@ -106,6 +106,9 @@ jfieldID GetRiivolutionPatchesPointer();
 jclass GetWiiUpdateCallbackClass();
 jmethodID GetWiiUpdateCallbackFunction();
 
+jclass GetNandImportCallbackClass();
+jmethodID GetNandImportCallbackFunction();
+
 jclass GetControlClass();
 jfieldID GetControlPointer();
 jmethodID GetControlConstructor();
@@ -146,10 +149,6 @@ jmethodID GetPermissionHandlerHasRecordAudioPermission();
 jmethodID GetPermissionHandlerRequestRecordAudioPermission();
 
 jmethodID GetRunnableRun();
-
-jclass GetAudioUtilsClass();
-jmethodID GetAudioUtilsGetSampleRate();
-jmethodID GetAudioUtilsGetFramesPerBuffer();
 
 jclass GetTitleDatabaseClass();
 jfieldID GetTitleDatabasePointer();

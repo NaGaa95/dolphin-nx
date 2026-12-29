@@ -10,7 +10,6 @@
 #include "AudioCommon/Mixer.h"
 #include "AudioCommon/NullSoundStream.h"
 #include "AudioCommon/OpenALStream.h"
-#include "AudioCommon/OpenSLESStream.h"
 #include "AudioCommon/WASAPIStream.h"
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
@@ -36,8 +35,6 @@ static std::unique_ptr<SoundStream> CreateSoundStreamForBackend(std::string_view
     return std::make_unique<OpenALStream>();
   else if (backend == BACKEND_NULLSOUND)
     return std::make_unique<NullSound>();
-  else if (backend == BACKEND_OPENSLES && OpenSLESStream::IsValid())
-    return std::make_unique<OpenSLESStream>();
   else if (backend == BACKEND_WASAPI && WASAPIStream::IsValid())
     return std::make_unique<WASAPIStream>();
 #ifdef __SWITCH__
@@ -101,15 +98,13 @@ void ShutdownSoundStream(Core::System& system)
 
 std::string GetDefaultSoundBackend()
 {
-#if defined(__SWITCH__)
+#ifdef __SWITCH__
   return BACKEND_SWITCH;
-#elif defined(ANDROID)
-  return BACKEND_OPENSLES;
 #else
   if (CubebStream::IsValid())
     return BACKEND_CUBEB;
-#endif
   return BACKEND_NULLSOUND;
+#endif
 }
 
 DPL2Quality GetDefaultDPL2Quality()
@@ -126,8 +121,6 @@ std::vector<std::string> GetSoundBackends()
     backends.emplace_back(BACKEND_CUBEB);
   if (OpenALStream::IsValid())
     backends.emplace_back(BACKEND_OPENAL);
-  if (OpenSLESStream::IsValid())
-    backends.emplace_back(BACKEND_OPENSLES);
   if (WASAPIStream::IsValid())
     backends.emplace_back(BACKEND_WASAPI);
 #ifdef __SWITCH__

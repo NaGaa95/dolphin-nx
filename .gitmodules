@@ -1,26 +1,10 @@
-[submodule "Externals/Qt"]
-	path = Externals/Qt
-	url = https://github.com/dolphin-emu/ext-win-qt.git
-	shallow = true
 [submodule "Externals/FFmpeg-bin"]
 	path = Externals/FFmpeg-bin
 	url = https://github.com/dolphin-emu/ext-win-ffmpeg.git
 	shallow = true
-[submodule "libusb"]
-	path = Externals/libusb/libusb
-	url = https://github.com/libusb/libusb.git
-	shallow = true
 [submodule "Externals/spirv_cross/SPIRV-Cross"]
 	path = Externals/spirv_cross/SPIRV-Cross
 	url = https://github.com/KhronosGroup/SPIRV-Cross.git
-	shallow = true
-[submodule "SDL"]
-	path = Externals/SDL/SDL
-	url = https://github.com/libsdl-org/SDL.git
-	shallow = true
-[submodule "Externals/zlib-ng/zlib-ng"]
-	path = Externals/zlib-ng/zlib-ng
-	url = https://github.com/zlib-ng/zlib-ng.git
 	shallow = true
 [submodule "Externals/libspng/libspng"]
 	path = Externals/libspng/libspng
@@ -53,10 +37,6 @@
 [submodule "Externals/fmt/fmt"]
 	path = Externals/fmt/fmt
 	url = https://github.com/fmtlib/fmt.git
-	shallow = true
-[submodule "Externals/lz4/lz4"]
-	path = Externals/lz4/lz4
-	url = https://github.com/lz4/lz4.git
 	shallow = true
 [submodule "Externals/xxhash/xxHash"]
 	path = Externals/xxhash/xxHash
@@ -97,10 +77,6 @@
 [submodule "Externals/miniupnpc/miniupnp"]
 	path = Externals/miniupnpc/miniupnp
 	url = https://github.com/miniupnp/miniupnp.git
-	shallow = true
-[submodule "Externals/glslang/glslang"]
-	path = Externals/glslang/glslang
-	url = https://github.com/KhronosGroup/glslang.git
 	shallow = true
 [submodule "Externals/pugixml/pugixml"]
 	path = Externals/pugixml/pugixml
