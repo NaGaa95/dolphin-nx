@@ -221,11 +221,9 @@ if(DOLPHIN_SWITCH)
     link_directories(BEFORE "${DOLPHIN_SWITCH_MESA_SDK_ROOT}/lib")
     link_directories("${DEVKITPRO}/portlibs/switch/lib")
     # Common/nx2_platform.c: SDL 2 activates the keyboard and the mouse, and libounce would end the program if HID
-    # refused either; touch coordinates are set to 1280x720; the exit cleanup tracks every pthread; usb:hs lookups are
-    # refused.
+    # refused either; touch coordinates are set to 1280x720; the exit cleanup tracks every pthread.
     add_link_options("-Wl,--wrap=hidInitializeKeyboard" "-Wl,--wrap=hidInitializeMouse"
-                     "-Wl,--wrap=hidInitializeTouchScreen" "-Wl,--wrap=__syscall_thread_create"
-                     "-Wl,--wrap=smGetServiceWrapper")
+                     "-Wl,--wrap=hidInitializeTouchScreen" "-Wl,--wrap=__syscall_thread_create")
   endif()
 endif()
 

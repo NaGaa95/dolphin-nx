@@ -14794,7 +14794,7 @@ std::string Launcher::FileBrowser(const std::string& start, bool select_folder, 
       {
         const bool eject = input.value == SDL_CONTROLLER_BUTTON_START ||
                            (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_DELETE);
-        if (eject && !entry.usb_id.empty())
+        if (Storage::CanEjectUsb && eject && !entry.usb_id.empty())
         {
           refresh_entries = EjectUsbLocation(entry.usb_id);
         }
@@ -14875,7 +14875,7 @@ std::string Launcher::FileBrowser(const std::string& start, bool select_folder, 
       hints.push_back({"X", "Actions"});
     if (manage && !current.empty() && !m_clipboard_path.empty())
       hints.push_back({"Y", "Paste"});
-    if (manage && !entry.usb_id.empty())
+    if (Storage::CanEjectUsb && manage && !entry.usb_id.empty())
       hints.push_back({"+", "Safely eject"});
     hints.push_back({"B", "Back"});
     FinishPage(std::move(hints));

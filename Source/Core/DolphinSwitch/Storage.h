@@ -63,6 +63,12 @@ std::vector<Location> ListUsbLocations();
 std::string ResolveUsbPath(const std::string& id);
 // Flushes/unmounts every partition on the physical disk containing id and
 // stops its logical units. The disk may be unplugged after this returns true.
+// A drive of the Switch 2 can't be ejected: it can be unplugged as soon as nothing is written to it.
+#ifdef __SWITCH2__
+inline constexpr bool CanEjectUsb = false;
+#else
+inline constexpr bool CanEjectUsb = true;
+#endif
 bool SafelyEjectUsb(const std::string& id, std::string* error = nullptr);
 
 // refused: the server answered, so another attempt would fail as well.

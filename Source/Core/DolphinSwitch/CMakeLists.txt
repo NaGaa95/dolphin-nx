@@ -91,6 +91,7 @@ target_link_libraries(dolphin-switch PRIVATE
   Switch::Expat
   OpenGL::EGL
   smb2
+  libusbhsfs
   turbojpeg
   zstd::zstd
   ZLIB::ZLIB
@@ -98,8 +99,6 @@ target_link_libraries(dolphin-switch PRIVATE
 if(DOLPHIN_SWITCH2)
   # kaiHEN's JIT provider: libounce's jit* functions reference it weakly.
   target_link_libraries(dolphin-switch PRIVATE kaihen)
-else()
-  target_link_libraries(dolphin-switch PRIVATE libusbhsfs)
 endif()
 
 target_link_options(dolphin-switch PRIVATE
@@ -204,7 +203,8 @@ if(NOT DOLPHIN_SWITCH_DEKO3D_RUNTIME AND DOLPHIN_SWITCH_BUNDLE_DEKO3D)
   if(DOLPHIN_SWITCH2)
     set(_runtime_name dolphin-drako3d)
     set(_runtime_toolchain "${CMAKE_SOURCE_DIR}/CMake/Toolchain-Switch2.cmake")
-    set(_runtime_platform_args)
+    set(_runtime_platform_args
+      "-DFETCHCONTENT_SOURCE_DIR_LIBUSBHSFS=${libusbhsfs_SOURCE_DIR}")
   else()
     set(_runtime_name dolphin-deko3d)
     set(_runtime_toolchain "${CMAKE_SOURCE_DIR}/CMake/Toolchain-Switch.cmake")
