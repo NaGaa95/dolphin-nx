@@ -1194,8 +1194,8 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
 #ifdef __SWITCH2__
     {"CPU Boost", "Console clocks",
      "Keeps the console's CPU boost mode on for the whole game instead of only while it boots: "
-     "a higher CPU clock and a lower GPU clock. Turn it off for a game that is held back by the "
-     "GPU."},
+     "a higher CPU clock and a lower GPU clock. Turn it on for a game that is held back by the "
+     "CPU."},
 #endif
     {"CPU engine", "CPU emulation",
      "Selects how Dolphin executes PowerPC code. JIT ARM64 is the normal high-performance choice; "
@@ -6716,8 +6716,9 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
     return PerGameBoolLabel(*game, "Core", key, global);
   };
 #ifdef __SWITCH2__
-  // The CPU boost heads the global page.
-  const int boost_rows = per_game ? 0 : 1;
+  // The CPU boost heads the page. ("Dolphin.Switch": how a game's file names dolphin-emu.ini's section.)
+  constexpr int boost_rows = 1;
+  static constexpr std::string_view BOOST_SECTION = "Dolphin.Switch", BOOST_KEY = "KeepCpuBoost";
 #else
   constexpr int boost_rows = 0;
 #endif
@@ -6749,12 +6750,10 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
         }
         std::vector<Row> rows;
 #ifdef __SWITCH2__
-        if (boost_rows != 0)
-        {
-          rows.push_back(
-              {"CPU Boost", Config::Get(Config::MAIN_SWITCH_KEEP_CPU_BOOST) ? "On" : "Off"});
-          rows.back().card_detail = "Higher CPU clock, lower GPU clock";
-        }
+        const bool boost = Config::Get(Config::MAIN_SWITCH_KEEP_CPU_BOOST);
+        rows.push_back({"CPU Boost", per_game ? PerGameBoolLabel(*game, BOOST_SECTION, BOOST_KEY, boost) :
+                                                std::string(boost ? "On" : "Off")});
+        rows.back().card_detail = "Higher CPU clock, lower GPU clock";
 #endif
         rows.insert(
             rows.end(),
@@ -6773,11 +6772,18 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
       },
       [&](int index, int delta) {
 #ifdef __SWITCH2__
-        if (boost_rows != 0 && index == 0)
+        if (index == 0)
         {
-          Config::SetBase(Config::MAIN_SWITCH_KEEP_CPU_BOOST,
-                          !Config::Get(Config::MAIN_SWITCH_KEEP_CPU_BOOST));
-          MarkConfigDirty();
+          const bool boost = Config::Get(Config::MAIN_SWITCH_KEEP_CPU_BOOST);
+          if (per_game)
+          {
+            TogglePerGameBool(*game, BOOST_SECTION, BOOST_KEY, boost);
+          }
+          else
+          {
+            Config::SetBase(Config::MAIN_SWITCH_KEEP_CPU_BOOST, !boost);
+            MarkConfigDirty();
+          }
           return false;
         }
 #endif
@@ -6870,9 +6876,12 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
       },
       [&](int index) {
 #ifdef __SWITCH2__
-        if (boost_rows != 0 && index == 0)
+        if (index == 0)
         {
-          ResetConfigSetting(Config::MAIN_SWITCH_KEEP_CPU_BOOST);
+          if (per_game)
+            SetGameSetting(*game, BOOST_SECTION, BOOST_KEY, std::nullopt);
+          else
+            ResetConfigSetting(Config::MAIN_SWITCH_KEEP_CPU_BOOST);
           return true;
         }
 #endif
