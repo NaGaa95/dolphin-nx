@@ -34,7 +34,6 @@ enum class ActionType
   ToggleFrameGeneration,
   ToggleFPS,
   ToggleVBISkip,
-  ToggleCpuBoost,
   // value: -1 or 1, the previous or next GameShare player
   ChangeGameSharePlayer,
   SetControllerMode,
@@ -86,8 +85,6 @@ void ToggleFrameGenerationForSession();
 void ToggleFPSForSession();
 void ToggleVBISkipForSession();
 #ifdef __SWITCH2__
-// Shows whether the CPU boost is held for the session, announcing a change made from the menu.
-void SetCpuBoost(bool on, bool announce);
 // GameShare's session and the player the guest plays ("Player 2", "Player 1" or "GBA"), announcing
 // a change made from the menu
 void SetGameShare(bool active, std::string player, bool announce);

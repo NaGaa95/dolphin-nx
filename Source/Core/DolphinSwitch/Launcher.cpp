@@ -1134,8 +1134,6 @@ struct Row
   // A wide button below the list, with the value under it. Only the last row can be one.
   bool button = false;
   ui::Icon icon = ui::Icon::None;
-  // Makes the first row a card, a large switch with this text below its label.
-  std::string card_detail;
   // What A does, if it isn't clear from the value.
   std::string_view action;
 };
@@ -1191,12 +1189,6 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
      "Manages Dolphin patches, Action Replay and Gecko codes, and the game's Riivolution patch "
      "settings."},
 
-#ifdef __SWITCH2__
-    {"CPU Boost", "Console clocks",
-     "Keeps the console's CPU boost mode on for the whole game instead of only while it boots: "
-     "a higher CPU clock and a lower GPU clock. Turn it on for a game that is held back by the "
-     "CPU."},
-#endif
     {"CPU engine", "CPU emulation",
      "Selects how Dolphin executes PowerPC code. JIT ARM64 is the normal high-performance choice; "
      "the interpreters are much slower and are mainly useful for diagnosis."},
@@ -5504,12 +5496,7 @@ ui::Row Launcher::DisplayRow(const Row& row) const
   }
   item.value = row.localize_value ? Tr(row.value) : row.value;
   item.on = item.value == Tr("On");
-  if (!row.card_detail.empty())
-  {
-    item.kind = ui::Row::Card;
-    item.detail = Tr(row.card_detail);
-  }
-  else if (!row.plain_value && (item.on || item.value == Tr("Off")))
+  if (!row.plain_value && (item.on || item.value == Tr("Off")))
     item.kind = ui::Row::Toggle;
   else if (row.enabled)
     item.kind = row.adjustable ? ui::Row::Stepped : ui::Row::Opens;
@@ -5560,8 +5547,7 @@ void Launcher::RunRows(std::string_view title, std::string_view context,
     const int button_index = button_row();
     if (button_index < 0)
     {
-      list.Layout(panel, static_cast<int>(shown.size()), groups, m_rail != nullptr,
-                  !shown.empty() && !rows[shown[0]].card_detail.empty());
+      list.Layout(panel, static_cast<int>(shown.size()), groups, m_rail != nullptr);
       DrawRows(&list, selection, display);
       return;
     }
@@ -6715,13 +6701,6 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
       return std::string(global ? "On" : "Off");
     return PerGameBoolLabel(*game, "Core", key, global);
   };
-#ifdef __SWITCH2__
-  // The CPU boost heads the page. ("Dolphin.Switch": how a game's file names dolphin-emu.ini's section.)
-  constexpr int boost_rows = 1;
-  static constexpr std::string_view BOOST_SECTION = "Dolphin.Switch", BOOST_KEY = "KeepCpuBoost";
-#else
-  constexpr int boost_rows = 0;
-#endif
 
   RunRows(
       per_game ? "Game emulation settings" : "Emulation", game ? game->title : std::string{},
@@ -6748,46 +6727,18 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
             if (std::abs(parsed - SPEED_VALUES[index]) < 0.01f)
               speed_label = SPEED_LABELS[index];
         }
-        std::vector<Row> rows;
-#ifdef __SWITCH2__
-        const bool boost = Config::Get(Config::MAIN_SWITCH_KEEP_CPU_BOOST);
-        rows.push_back({"CPU Boost", per_game ? PerGameBoolLabel(*game, BOOST_SECTION, BOOST_KEY, boost) :
-                                                std::string(boost ? "On" : "Off")});
-        rows.back().card_detail = "Higher CPU clock, lower GPU clock";
-#endif
-        rows.insert(
-            rows.end(),
-            {
-                {"CPU engine", cpu_label, !per_game || (game && !game->game_id.empty())},
-                {"Dual Core", bool_label("CPUThread", Config::Get(Config::MAIN_CPU_THREAD))},
-                {"Enable cheats",
-                 bool_label("EnableCheats", Config::Get(Config::MAIN_ENABLE_CHEATS))},
-                {"Fast disc speed",
-                 bool_label("FastDiscSpeed", Config::Get(Config::MAIN_FAST_DISC_SPEED))},
-                {"MMU emulation", bool_label("MMU", Config::Get(Config::MAIN_MMU))},
-                {"Emulation speed", speed_label},
-                {"Advanced CPU & timing", ">", true, false, false},
-            });
-        return rows;
+        return std::vector<Row>{
+            {"CPU engine", cpu_label, !per_game || (game && !game->game_id.empty())},
+            {"Dual Core", bool_label("CPUThread", Config::Get(Config::MAIN_CPU_THREAD))},
+            {"Enable cheats", bool_label("EnableCheats", Config::Get(Config::MAIN_ENABLE_CHEATS))},
+            {"Fast disc speed",
+             bool_label("FastDiscSpeed", Config::Get(Config::MAIN_FAST_DISC_SPEED))},
+            {"MMU emulation", bool_label("MMU", Config::Get(Config::MAIN_MMU))},
+            {"Emulation speed", speed_label},
+            {"Advanced CPU & timing", ">", true, false, false},
+        };
       },
       [&](int index, int delta) {
-#ifdef __SWITCH2__
-        if (index == 0)
-        {
-          const bool boost = Config::Get(Config::MAIN_SWITCH_KEEP_CPU_BOOST);
-          if (per_game)
-          {
-            TogglePerGameBool(*game, BOOST_SECTION, BOOST_KEY, boost);
-          }
-          else
-          {
-            Config::SetBase(Config::MAIN_SWITCH_KEEP_CPU_BOOST, !boost);
-            MarkConfigDirty();
-          }
-          return false;
-        }
-#endif
-        index -= boost_rows;
         if (index == 0)
         {
           const int global = global_cpu_index();
@@ -6875,17 +6826,6 @@ void Launcher::EmulationSettings(bool per_game, Game* game)
         return false;
       },
       [&](int index) {
-#ifdef __SWITCH2__
-        if (index == 0)
-        {
-          if (per_game)
-            SetGameSetting(*game, BOOST_SECTION, BOOST_KEY, std::nullopt);
-          else
-            ResetConfigSetting(Config::MAIN_SWITCH_KEEP_CPU_BOOST);
-          return true;
-        }
-#endif
-        index -= boost_rows;
         static constexpr std::array<std::string_view, 6> keys = {
             "CPUCore", "CPUThread", "EnableCheats", "FastDiscSpeed", "MMU", "EmulationSpeed"};
         if (index < 0 || index >= static_cast<int>(keys.size()))

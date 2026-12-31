@@ -121,7 +121,6 @@ enum MainItem : int
   MAIN_FRAME_GENERATION,
   MAIN_FPS,
   MAIN_VBI_SKIP,
-  MAIN_CPU_BOOST,
   // Only during a GameShare session (Switch 2).
   MAIN_GAMESHARE,
   MAIN_SKYLANDERS,
@@ -144,7 +143,6 @@ bool s_initialized = false;
 bool s_show_fps = false;
 bool s_vbi_skip = false;
 #ifdef __SWITCH2__
-bool s_cpu_boost = false;
 bool s_gameshare = false;
 std::string s_gameshare_player;
 #endif
@@ -986,12 +984,6 @@ bool ItemAvailable(int index)
     return s_is_wii;
   case MAIN_FRAME_GENERATION:
     return IsFrameGenBackendSupported();
-  case MAIN_CPU_BOOST:
-#ifdef __SWITCH2__
-    return true;
-#else
-    return false;
-#endif
   case MAIN_GAMESHARE:
 #ifdef __SWITCH2__
     return s_gameshare;
@@ -1103,11 +1095,6 @@ void ActivateSelection()
       break;
     case MAIN_VBI_SKIP:
       QueueAction({ActionType::ToggleVBISkip});
-      break;
-    case MAIN_CPU_BOOST:
-#ifdef __SWITCH2__
-      QueueAction({ActionType::ToggleCpuBoost});
-#endif
       break;
     case MAIN_GAMESHARE:
 #ifdef __SWITCH2__
@@ -1457,7 +1444,6 @@ void RenderMainPage()
   MenuRow(MAIN_FPS, "Show FPS", RowKind::Toggle, {}, s_show_fps);
   MenuRow(MAIN_VBI_SKIP, "VBI Skip", RowKind::Toggle, {}, s_vbi_skip);
 #ifdef __SWITCH2__
-  MenuRow(MAIN_CPU_BOOST, "CPU Boost", RowKind::Toggle, {}, s_cpu_boost);
   if (s_gameshare)
     MenuRow(MAIN_GAMESHARE, "GameShare player", RowKind::Choice, s_gameshare_player);
 #endif
@@ -2102,16 +2088,6 @@ void SetGameShare(bool active, std::string player, bool announce)
   if (!announce)
     return;
   s_status = "The other console plays " + s_gameshare_player;
-  s_status_until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-}
-
-void SetCpuBoost(bool on, bool announce)
-{
-  std::lock_guard lock{s_mutex};
-  s_cpu_boost = on;
-  if (!announce)
-    return;
-  s_status = on ? "CPU Boost on for this session" : "CPU Boost off for this session";
   s_status_until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
 }
 #endif

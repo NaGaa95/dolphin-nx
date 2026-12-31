@@ -1392,10 +1392,6 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
   std::uint64_t handled_operation_mode_generation =
       s_operation_mode_generation.load(std::memory_order_acquire);
 #ifdef __SWITCH2__
-  // Keeps the boot's CPU boost (FastLoad: faster CPU, slower GPU) for the whole session; the quick
-  // menu turns it on and off.
-  bool keep_cpu_boost = Config::Get(Config::MAIN_SWITCH_KEEP_CPU_BOOST);
-  DolphinSwitch::RuntimeOverlay::SetCpuBoost(keep_cpu_boost, false);
   // GameShare: why the session could not start, and the guest's buttons (the quick menu reads them)
   std::string gameshare_failure;
   u64 guest_held_before = 0;
@@ -1410,8 +1406,6 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
       return std::string("Player 2");
     }
   };
-#else
-  constexpr bool keep_cpu_boost = false;
 #endif
   while (s_session_running.load(std::memory_order_acquire) && (applet_alive = appletMainLoop()))
   {
@@ -1436,7 +1430,7 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
     DolphinSwitch::GameShare::Update();
 #endif
 
-    if (boot_boost && !keep_cpu_boost && ever_running.load(std::memory_order_acquire))
+    if (boot_boost && ever_running.load(std::memory_order_acquire))
     {
       const std::uint64_t frames = DolphinSwitch::RuntimeOverlay::GetRenderFrameGeneration();
       if (!frames_when_running)
@@ -1571,16 +1565,6 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
         break;
       case DolphinSwitch::RuntimeOverlay::ActionType::ToggleVBISkip:
         DolphinSwitch::RuntimeOverlay::ToggleVBISkipForSession();
-        break;
-      case DolphinSwitch::RuntimeOverlay::ActionType::ToggleCpuBoost:
-#ifdef __SWITCH2__
-        keep_cpu_boost = !keep_cpu_boost;
-        if (!keep_cpu_boost)
-          boot_boost.reset();
-        else if (!boot_boost)
-          boot_boost.emplace();
-        DolphinSwitch::RuntimeOverlay::SetCpuBoost(keep_cpu_boost, true);
-#endif
         break;
       case DolphinSwitch::RuntimeOverlay::ActionType::ChangeGameSharePlayer:
 #ifdef __SWITCH2__
