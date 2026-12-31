@@ -2,11 +2,26 @@
 
 #if defined(__SWITCH2__)
 // SaltyNX is an Atmosphere sysmodule of the Switch: the Switch 2 build reports nothing to it.
+#include "nx2_fps.h"
+
+// Without SaltyNX, overlays read these from the program's memory (nx2_fps.h).
 void saltynx_start(void) {}
-void saltynx_stop(void) {}
-void saltynx_set_resolution(uint32_t, uint32_t) {}
-void saltynx_frame(uint8_t) {}
-void saltynx_frame_count(uint8_t, uint32_t) {}
+void saltynx_stop(void)
+{
+  nx2FpsStop();
+}
+void saltynx_set_resolution(uint32_t width, uint32_t height)
+{
+  nx2FpsSetResolution(width, height, width, height);
+}
+void saltynx_frame(uint8_t)
+{
+  nx2FpsFrame(1);
+}
+void saltynx_frame_count(uint8_t, uint32_t count)
+{
+  nx2FpsFrame(count);
+}
 #else
 
 #include <switch.h>

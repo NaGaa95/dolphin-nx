@@ -179,7 +179,8 @@ if(DOLPHIN_SWITCH)
   )
   if(DOLPHIN_SWITCH2)
     # Switch 2 platform helpers (nx2_platform.h).
-    target_sources(common PRIVATE nx2_platform.c nx2_platform.h nx2_gameshare.c nx2_gameshare.h)
+    target_sources(common PRIVATE nx2_platform.c nx2_platform.h nx2_gameshare.c nx2_gameshare.h
+                   nx2_fps.c nx2_fps.h)
   endif()
   get_target_property(_common_sources common SOURCES)
   list(REMOVE_ITEM _common_sources
