@@ -1018,10 +1018,15 @@ bool StartsWithDefaultIso(const Game& game)
          path.ends_with(".wad");
 }
 
+bool IsModGame(const Game& game)
+{
+  return Lower(game.path).ends_with(".json");
+}
+
 // A mod preset is neither a disc image nor a game that starts with one in the drive.
 bool HasDefaultIsoAction(const Game& game)
 {
-  return game.installed_nand || !Lower(game.path).ends_with(".json");
+  return game.installed_nand || !IsModGame(game);
 }
 
 void ReleaseGameArtwork(Game& game)
@@ -1664,8 +1669,8 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
      "Selects a Riivolution XML file and saves its replacement-file options for this game."},
     {"Add the mod as its own game", "Game modification",
      "Adds the mod to the library as a game of its own, with its own name, cover and settings. "
-     "The original game then starts without it. Both use the same save, unless the mod has one of "
-     "its own."},
+     "The original game then starts without it. Both use the same cheat codes, and the same save "
+     "unless the mod has one of its own."},
     {"Cheat engine", "Cheat engine",
      "Enables or disables Dolphin's patch, Action Replay and Gecko execution for this game."},
 
@@ -1935,6 +1940,7 @@ private:
   void StartAutoMountShares();
   void StopAutoMountShares();
   void QueueReconnectedSources();
+  void QueueModGames();
   void StartUsbInitialization();
   void StopUsbInitialization();
   void RefreshConfiguredUsbSources();
@@ -4060,6 +4066,7 @@ void Launcher::StopAutoMountShares()
 // Game folders on a share that wasn't connected when they were scanned.
 void Launcher::QueueReconnectedSources()
 {
+  const std::size_t pending = m_pending_scan_sources.size();
   std::erase_if(m_offline_sources, [&](const std::string& source) {
     const auto share = std::ranges::find_if(m_shares, [&](const Storage::SmbShare& candidate) {
       return PathAtOrBelow(source, Storage::SmbRootPath(candidate.id));
@@ -4070,6 +4077,17 @@ void Launcher::QueueReconnectedSources()
       m_pending_scan_sources.push_back(source);
     return true;
   });
+  if (m_pending_scan_sources.size() != pending)
+    QueueModGames();
+}
+
+// A mod that is a game of its own is on the SD card, and its game can be on a drive or share that
+// was connected or removed.
+void Launcher::QueueModGames()
+{
+  const std::string folder = Tools::GetModGamesDirectory();
+  if (!std::ranges::contains(m_pending_scan_sources, folder))
+    m_pending_scan_sources.push_back(folder);
 }
 
 void Launcher::StartUsbInitialization()
@@ -5214,6 +5232,8 @@ void Launcher::RefreshUsbLibrary()
   }
   for (const auto& [id, root] : old_roots)
     changed_ids.insert(id);
+  if (!changed_ids.empty())
+    QueueModGames();
   std::erase_if(m_games, [&](Game& game) {
     if (!game.storage_id.starts_with("usb:") || !changed_ids.contains(game.storage_id.substr(4)))
       return false;
@@ -6740,8 +6760,9 @@ void Launcher::ClearGameSettings(Game& game)
     entry_keys.push_back(key);
   std::size_t removed = 0;
   std::string error;
-  const Tools::Result result =
-      Tools::ClearGameSettings(game.game_id, game.revision, entry_keys, &removed, &error);
+  // (the cheat codes of a mod are its game's)
+  const Tools::Result result = Tools::ClearGameSettings(
+      IsModGame(game) ? std::string{} : game.game_id, game.revision, entry_keys, &removed, &error);
   m_game_ini_cache.clear();
   ClearControllerValueCache();
   game.has_game_config = RegularFileExists(GameIniPath(game));
@@ -11815,7 +11836,7 @@ void Launcher::GameModsSettings(Game* game)
     return;
   }
   // A mod that is a game of its own is its preset.
-  const bool mod_game = Lower(game->path).ends_with(".json");
+  const bool mod_game = IsModGame(*game);
   if (!mod_game)
     (void)RestoreRiivolutionProfile(*game);
 
@@ -11837,6 +11858,13 @@ void Launcher::GameModsSettings(Game* game)
 
   std::vector<Tools::ModEntry> mods = Tools::LoadGameMods(game->game_id, game->revision);
   const auto reload = [&] { mods = Tools::LoadGameMods(game->game_id, game->revision); };
+  const u8 disc_number = game->metadata ? game->metadata->GetDiscNumber() : 0;
+  const auto show_nothing_on = [&] {
+    RenderMessage(
+        "Riivolution XML",
+        std::array<std::string, 1>{"Turn on at least one option of the mod, or it can't start."},
+        true);
+  };
   RunRows(
       "Patches, cheats & Riivolution", game->title,
       [&] {
@@ -11851,8 +11879,8 @@ void Launcher::GameModsSettings(Game* game)
             {"Riivolution", riivolution ? "Enabled" : "Disabled", !xml.empty() && !mod_game},
             {"Riivolution XML", xml.empty() ? "Choose patch set" : FileName(xml), true, false,
              false, true, xml.empty()},
-            {"Add the mod as its own game", mod_game ? "Added" : ">", !xml.empty() && !mod_game,
-             false, false},
+            {"Add the mod as its own game", mod_game ? "Added" : ">",
+             !xml.empty() && !mod_game && !game->path.empty(), false, false},
             {"Download Gecko codes", "GameTDB / RC24", true, false, false},
             {"Cheat engine", cheat_label}};
         rows.reserve(mods.size() + 6);
@@ -11897,8 +11925,7 @@ void Launcher::GameModsSettings(Game* game)
           bool active = false;
           std::string error;
           const Tools::Result result = Tools::CreateRiivolutionPreset(
-              base_path, game->game_id, game->revision,
-              game->metadata ? game->metadata->GetDiscNumber() : 0, selected, descriptor,
+              base_path, game->game_id, game->revision, disc_number, selected, descriptor,
               [&](DiscIO::Riivolution::Disc& disc, std::string& root) {
                 if (!RiivolutionOptions(*game, disc, root))
                   return false;
@@ -11909,6 +11936,8 @@ void Launcher::GameModsSettings(Game* game)
           if (result == Tools::Result::Success && mod_game)
           {
             xml = selected;
+            if (!active)
+              show_nothing_on();
           }
           else if (result == Tools::Result::Success)
           {
@@ -11932,12 +11961,17 @@ void Launcher::GameModsSettings(Game* game)
         }
         else if (index == 2)
         {
+          if (!Tools::HasRiivolutionPatches(descriptor, game->game_id, game->revision, disc_number))
+          {
+            show_nothing_on();
+            return false;
+          }
           std::string name = FileName(xml);
           name.erase(std::min(name.size(), name.rfind('.')));
           if (!PromptText("Name of the game", name, &name, false, false) || name.empty())
             return false;
           std::string error;
-          const Tools::Result result = Tools::AddModGame(descriptor, name, &error);
+          const Tools::Result result = Tools::AddModGame(descriptor, game->path, name, &error);
           if (result != Tools::Result::Success)
           {
             RenderMessage(
@@ -12033,7 +12067,7 @@ void Launcher::GameModsSettings(Game* game)
         }
         return true;
       },
-      [](int index) { return index == 1; });
+      [mod_game](int index) { return index == 1 && !mod_game; });
 }
 
 // Where a slot keeps its saves, or empty without a memory card.
@@ -12316,7 +12350,7 @@ void Launcher::InstallWAD()
   Tools::WiiMemory memory;
   u32 blocks = 0;
   RunBusyTask("Install WAD", FileName(path), [&] {
-    memory = Tools::GetWiiMemory();
+    memory = Tools::CheckNAND().memory;
     blocks = Tools::GetWADBlocks(path);
   });
   if (!replaced && blocks > memory.Free() &&
@@ -12349,8 +12383,8 @@ void Launcher::InstalledContentManager()
   Tools::WiiMemory memory;
   std::string system_menu;
   const auto scan = [&] {
-    titles = Tools::ListInstalledWiiTitles();
-    memory = Tools::GetWiiMemory();
+    titles = Tools::ListInstalledWiiTitles(true);
+    memory = Tools::CheckNAND().memory;
     m_installed_titles = static_cast<int>(titles.size());
     system_menu = Tools::GetSystemMenuDescription();
   };
@@ -12620,12 +12654,10 @@ void Launcher::NANDManager()
 void Launcher::SaveDataSettings()
 {
   std::size_t wii_save_count = 0;
-  bool nand_bad = false;
-  Tools::WiiMemory memory;
+  Tools::NANDStatus nand;
   const auto refresh = [&] {
     wii_save_count = Tools::ListWiiSaves().size();
-    nand_bad = Tools::CheckNAND().bad;
-    memory = Tools::GetWiiMemory();
+    nand = Tools::CheckNAND();
   };
   RunBusyTask("Save data & Wii NAND", "Scanning Dolphin user data", refresh);
   const auto card_row = [](std::string_view label, ExpansionInterface::Slot slot) {
@@ -12640,7 +12672,7 @@ void Launcher::SaveDataSettings()
             card_row("GameCube memory card · Slot A", ExpansionInterface::Slot::A),
             card_row("GameCube memory card · Slot B", ExpansionInterface::Slot::B),
             {"Wii save manager", std::to_string(wii_save_count) + " saves", true, false, false},
-            {"Wii NAND tools", nand_bad ? "Attention required" : "Healthy", true, false, false},
+            {"Wii NAND tools", nand.bad ? "Attention required" : "Healthy", true, false, false},
         };
       },
       [&](int index, int) {
@@ -12655,7 +12687,7 @@ void Launcher::SaveDataSettings()
         RunBusyTask("Save data & Wii NAND", "Refreshing Dolphin user data", refresh);
         return false;
       },
-      {}, {}, {}, [&](const SDL_FRect& panel) { return DrawWiiMemory(panel, memory); });
+      {}, {}, {}, [&](const SDL_FRect& panel) { return DrawWiiMemory(panel, nand.memory); });
 }
 
 void Launcher::GameCubeNetworkSettings()

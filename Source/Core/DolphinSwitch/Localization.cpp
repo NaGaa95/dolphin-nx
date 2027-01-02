@@ -615,27 +615,35 @@ constexpr std::array LAUNCHER_TRANSLATIONS = {
                         "已新增至遊戲庫"},
     LauncherTranslation{
         "Adds the mod to the library as a game of its own, with its own name, cover and "
-        "settings. The original game then starts without it. Both use the same save, unless the "
-        "mod has one of its own.",
+        "settings. The original game then starts without it. Both use the same cheat codes, and "
+        "the same save unless the mod has one of its own.",
         "Ajoute le mod à la bibliothèque comme un jeu à part, avec son nom, sa jaquette et ses "
-        "réglages. Le jeu d'origine démarre alors sans lui. Les deux partagent la même "
-        "sauvegarde, sauf si le mod a la sienne.",
+        "réglages. Le jeu d'origine démarre alors sans lui. Les deux partagent les mêmes codes de "
+        "triche, et la même sauvegarde sauf si le mod a la sienne.",
         "Fügt die Mod der Bibliothek als eigenes Spiel mit eigenem Namen, Cover und eigenen "
         "Einstellungen hinzu. Das ursprüngliche Spiel startet dann ohne sie. Beide nutzen "
-        "denselben Spielstand, sofern die Mod keinen eigenen hat.",
+        "dieselben Cheat-Codes, und denselben Spielstand, sofern die Mod keinen eigenen hat.",
         "Añade el mod a la biblioteca como un juego aparte, con su nombre, su carátula y sus "
-        "ajustes. El juego original se inicia entonces sin él. Ambos usan la misma partida, "
-        "salvo que el mod tenga la suya.",
+        "ajustes. El juego original se inicia entonces sin él. Ambos usan los mismos trucos, y la "
+        "misma partida salvo que el mod tenga la suya.",
         "Aggiunge la mod alla libreria come gioco separato, con nome, copertina e impostazioni "
-        "proprie. Il gioco originale si avvia quindi senza. Entrambi usano lo stesso "
-        "salvataggio, a meno che la mod non ne abbia uno proprio.",
+        "proprie. Il gioco originale si avvia quindi senza. Entrambi usano gli stessi codici, e "
+        "lo stesso salvataggio a meno che la mod non ne abbia uno proprio.",
         "Adiciona o mod à biblioteca como um jogo separado, com nome, capa e definições "
-        "próprias. O jogo original passa a iniciar sem ele. Ambos usam os mesmos dados "
-        "guardados, a não ser que o mod tenha os seus.",
+        "próprias. O jogo original passa a iniciar sem ele. Ambos usam os mesmos códigos, e os "
+        "mesmos dados guardados a não ser que o mod tenha os seus.",
         "将模组作为独立游戏添加到游戏库，拥有自己的名称、封面和设置。原游戏随后将不带模组启动。除"
-        "非模组有自己的存档，否则两者共用同一存档。",
+        "非模组有自己的存档，否则两者共用同一存档。两者始终共用相同的金手指。",
         "將模組作為獨立遊戲新增至遊戲庫，擁有自己的名稱、封面和設定。原遊戲隨後將不帶模組啟動。除"
-        "非模組有自己的存檔，否則兩者共用同一存檔。"},
+        "非模組有自己的存檔，否則兩者共用同一存檔。兩者始終共用相同的金手指。"},
+    LauncherTranslation{"Turn on at least one option of the mod, or it can't start.",
+                        "Activez au moins une option du mod, sinon il ne peut pas démarrer.",
+                        "Aktiviere mindestens eine Option der Mod, sonst kann sie nicht starten.",
+                        "Activa al menos una opción del mod, o no podrá iniciarse.",
+                        "Attiva almeno un'opzione della mod, altrimenti non può avviarsi.",
+                        "Ative pelo menos uma opção do mod, ou ele não pode iniciar.",
+                        "请至少开启该模组的一个选项，否则无法启动。",
+                        "請至少開啟該模組的一個選項，否則無法啟動。"},
     LauncherTranslation{"Riivolution XML", "XML Riivolution", "Riivolution-XML",
                         "XML de Riivolution", "XML Riivolution", "XML do Riivolution"},
     LauncherTranslation{"Gecko codes", "Codes Gecko", "Gecko-Codes", "Códigos Gecko",

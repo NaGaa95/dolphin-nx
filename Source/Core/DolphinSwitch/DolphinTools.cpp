@@ -747,10 +747,8 @@ static u32 ClustersToBlocks(u64 clusters)
 
 static_assert(WiiMemory::TOTAL == IOS::HLE::FS::USER_BLOCKS);
 
-WiiMemory GetWiiMemory()
+static WiiMemory GetWiiMemory(IOS::HLE::Kernel& ios, const WiiUtils::NANDCheckResult& status)
 {
-  std::lock_guard nand_lock{s_nand_mutex};
-  IOS::HLE::Kernel ios;
   const auto fs = ios.GetFS();
   u64 save_clusters = 0;
   // The title types of WiiUtils::CheckNAND that can have saves
@@ -767,7 +765,7 @@ WiiMemory GetWiiMemory()
         save_clusters += stats->used_clusters;
     }
   }
-  const u32 used = ClustersToBlocks(WiiUtils::CheckNAND(ios).used_clusters_user);
+  const u32 used = ClustersToBlocks(status.used_clusters_user);
   WiiMemory memory;
   memory.saves = std::min(used, ClustersToBlocks(save_clusters));
   memory.games = used - memory.saves;
@@ -785,7 +783,7 @@ u32 GetWADBlocks(const std::string& wad_path)
   return ClustersToBlocks(clusters);
 }
 
-std::vector<InstalledTitle> ListInstalledWiiTitles()
+std::vector<InstalledTitle> ListInstalledWiiTitles(bool with_blocks)
 {
   std::lock_guard nand_lock{s_nand_mutex};
   IOS::HLE::Kernel ios;
@@ -827,10 +825,11 @@ std::vector<InstalledTitle> ListInstalledWiiTitles()
       title.region = tmd.GetRegion();
       title.bootable = IOS::ES::IsChannel(title_id);
     }
-    if (const auto stats =
-            ios.GetFS()->GetExtendedDirectoryStats(Common::GetTitleContentPath(title_id)))
+    if (with_blocks && !title.system_title)
     {
-      title.blocks = ClustersToBlocks(stats->used_clusters);
+      const auto stats =
+          ios.GetFS()->GetExtendedDirectoryStats(Common::GetTitleContentPath(title_id));
+      title.blocks = stats ? ClustersToBlocks(stats->used_clusters) : 0;
     }
     result.emplace_back(std::move(title));
   }
@@ -974,7 +973,7 @@ NANDStatus CheckNAND()
   std::lock_guard nand_lock{s_nand_mutex};
   IOS::HLE::Kernel ios;
   const WiiUtils::NANDCheckResult status = WiiUtils::CheckNAND(ios);
-  return {status.bad, status.titles_to_remove.size()};
+  return {status.bad, status.titles_to_remove.size(), GetWiiMemory(ios, status)};
 }
 
 Result BackupNAND(const std::string& destination, std::string* error)
@@ -1110,7 +1109,18 @@ std::string GetModGamesDirectory()
   return File::GetUserPath(D_RIIVOLUTION_IDX) + "Games/";
 }
 
-Result AddModGame(const std::string& preset_path, const std::string& name, std::string* error)
+bool HasRiivolutionPatches(const std::string& preset_path, const std::string& game_id, u16 revision,
+                           u8 disc_number)
+{
+  const auto descriptor = DiscIO::ParseGameModDescriptorFile(preset_path);
+  return descriptor && descriptor->riivolution &&
+         !DiscIO::Riivolution::GenerateRiivolutionPatchesFromGameModDescriptor(
+              *descriptor->riivolution, game_id, revision, disc_number)
+              .empty();
+}
+
+Result AddModGame(const std::string& preset_path, const std::string& game_path,
+                  const std::string& name, std::string* error)
 {
   auto descriptor = DiscIO::ParseGameModDescriptorFile(preset_path);
   if (!descriptor)
@@ -1118,6 +1128,8 @@ Result AddModGame(const std::string& preset_path, const std::string& name, std::
     SetError(error, "The Riivolution settings could not be read.");
     return Result::InvalidData;
   }
+  // (the game can have moved since the preset was made)
+  descriptor->base_file = game_path;
   descriptor->display_name = name;
 
   std::size_t length = std::min<std::size_t>(name.size(), 80);

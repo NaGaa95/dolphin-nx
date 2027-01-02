@@ -108,7 +108,8 @@ struct InstalledTitle
   u32 blocks = 0;
 };
 
-std::vector<InstalledTitle> ListInstalledWiiTitles();
+// with_blocks: also measures the titles that aren't the system's
+std::vector<InstalledTitle> ListInstalledWiiTitles(bool with_blocks = false);
 
 // The part of the Wii's memory that games and saves share, in the blocks that the Wii shows
 struct WiiMemory
@@ -121,7 +122,6 @@ struct WiiMemory
   u32 Free() const { return Used() < TOTAL ? TOTAL - Used() : 0; }
 };
 
-WiiMemory GetWiiMemory();
 // What a WAD takes up once it is installed, or 0 when it can't be read
 u32 GetWADBlocks(const std::string& wad_path);
 // The installed and the WAD's title versions, when another version of the WAD's title is installed.
@@ -146,6 +146,7 @@ struct NANDStatus
 {
   bool bad = false;
   std::size_t titles_to_remove = 0;
+  WiiMemory memory;
 };
 
 NANDStatus CheckNAND();
@@ -175,8 +176,11 @@ Result ResetWiiNetworkConfiguration(std::string* error = nullptr);
 
 // Mods that are games of their own in the library
 std::string GetModGamesDirectory();
-Result AddModGame(const std::string& preset_path, const std::string& name,
-                  std::string* error = nullptr);
+Result AddModGame(const std::string& preset_path, const std::string& game_path,
+                  const std::string& name, std::string* error = nullptr);
+// A preset whose options are all off changes nothing, and a game doesn't start with it
+bool HasRiivolutionPatches(const std::string& preset_path, const std::string& game_id, u16 revision,
+                           u8 disc_number);
 Result CreateRiivolutionPreset(
     const std::string& base_game_path, const std::string& game_id, u16 revision, u8 disc_number,
     const std::string& xml_path, const std::string& output_path,
