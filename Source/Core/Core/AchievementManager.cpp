@@ -968,12 +968,20 @@ void AchievementManager::DoState(PointerWrap& p)
   p.DoMarker("AchievementManager");
 }
 
-void AchievementManager::CloseGame()
+void AchievementManager::CancelHttpRequests()
 {
   // Cancel current requests and generate a new stop_source for future requests.
   m_http_requests_stop_source.request_stop();
   m_http_requests_stop_source = {};
   m_http_requests.WaitForCompletion();
+}
+
+void AchievementManager::CloseGame()
+{
+  // Logging in isn't part of a game. It goes on when one starts or stops before it is done.
+  const bool logged_in = rc_client_get_user_info(m_client) != nullptr;
+  if (logged_in)
+    CancelHttpRequests();
 
   m_image_queue.Cancel();
   {
@@ -990,8 +998,13 @@ void AchievementManager::CloseGame()
     m_system.store(nullptr, std::memory_order_release);
     if (Config::Get(Config::RA_DISCORD_PRESENCE_ENABLED))
       Discord::UpdateDiscordPresence();
-    if (rc_client_get_game_info(m_client))
+    if (rc_client_get_load_game_state(m_client) != RC_CLIENT_LOAD_GAME_STATE_NONE)
+    {
       rc_client_unload_game(m_client);
+      // LoadGameCallback isn't called for a game that was still waiting for the login.
+      if (!logged_in)
+        m_loading_volume.reset();
+    }
     INFO_LOG_FMT(ACHIEVEMENTS, "Game closed.");
   }
 
@@ -1001,6 +1014,7 @@ void AchievementManager::CloseGame()
 void AchievementManager::Logout()
 {
   {
+    CancelHttpRequests();
     CloseGame();
     std::lock_guard lg{m_lock};
     m_player_badge.width = 0;
@@ -1021,6 +1035,7 @@ void AchievementManager::Shutdown()
 {
   if (m_client)
   {
+    CancelHttpRequests();
     CloseGame();
     m_http_requests.Shutdown();
     m_image_queue.Shutdown();
@@ -1274,6 +1289,14 @@ void AchievementManager::LoadGameCallback(int result, const char* error_message,
                     OSD::Duration::VERY_LONG, OSD::Color::RED);
     OSD::AddMessage("Please update Dolphin to a newer version.", OSD::Duration::VERY_LONG,
                     OSD::Color::RED);
+    return;
+  }
+  if (result == RC_LOGIN_REQUIRED && instance.HasAPIToken())
+  {
+    // LoginCallback removes a token that the server rejects. This one just couldn't be used.
+    WARN_LOG_FMT(ACHIEVEMENTS, "Not logged in to RetroAchievements.");
+    OSD::AddMessage("Could not reach RetroAchievements. Achievements are off for this game.",
+                    OSD::Duration::VERY_LONG, OSD::Color::RED);
     return;
   }
   if (result == RC_LOGIN_REQUIRED || result == RC_INVALID_CREDENTIALS || result == RC_EXPIRED_TOKEN)

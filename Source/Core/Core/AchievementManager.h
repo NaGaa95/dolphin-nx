@@ -337,6 +337,7 @@ private:
   };
 
   static void ProcessHttpRequest(RCHttpRequest);
+  void CancelHttpRequests();
 
   std::stop_source m_http_requests_stop_source;
   Common::WorkQueueThread<RCHttpRequest> m_http_requests;
