@@ -519,6 +519,12 @@ std::string BindingDisplayName(std::string expression)
   expression = Trim(std::move(expression));
   if (expression.empty())
     return "Unmapped";
+  // "`A` | `B`": either of them
+  if (const std::size_t either = expression.find('|'); either != std::string::npos)
+  {
+    return BindingDisplayName(expression.substr(0, either)) + " / " +
+           BindingDisplayName(expression.substr(either + 1));
+  }
   expression.erase(std::remove(expression.begin(), expression.end(), '`'), expression.end());
   const std::size_t qualifier = expression.rfind(':');
   if (qualifier != std::string::npos)
@@ -1136,7 +1142,10 @@ struct Row
   ui::Icon icon = ui::Icon::None;
   // What A does, if it isn't clear from the value.
   std::string_view action;
+  // What Y does, instead of a reset. The page's action gets SECOND_ACTION for it.
+  std::string_view second_action{};
 };
+constexpr int SECOND_ACTION = 2;
 
 struct SettingHelpEntry
 {
@@ -5633,6 +5642,12 @@ void Launcher::RunRows(std::string_view title, std::string_view context,
                      per_game ? "Per-game setting" : "Global setting", row.localize_label,
                      row.localize_value);
       }
+      else if (input.kind == RowInput::Kind::Button && input.value == BUTTON_Y &&
+               !row.second_action.empty())
+      {
+        if (row.enabled && act(index, SECOND_ACTION))
+          return;
+      }
       else if (input.kind == RowInput::Kind::Button && input.value == BUTTON_Y && can_reset(index))
       {
         if (reset(index))
@@ -5663,7 +5678,9 @@ void Launcher::RunRows(std::string_view title, std::string_view context,
                                                            "Select"});
     }
     hints.push_back({"X", "Info"});
-    if (can_reset(index))
+    if (row.enabled && !row.second_action.empty())
+      hints.push_back({"Y", std::string(row.second_action)});
+    else if (can_reset(index))
       hints.push_back({"Y", "Reset"});
     hints.push_back({"B", "Back"});
     FinishPage(std::move(hints));
@@ -10396,11 +10413,14 @@ void Launcher::ControllerMappingSettings(bool wii, int port, bool per_game, Game
   const std::string context = triforce ? "Triforce Baseboard at port " + std::to_string(port + 1) :
                                          std::string(wii ? "Wii Remote " : "GameCube controller ") +
                                              std::to_string(port + 1);
-  const auto read_expression = [&](const InputBinding& binding) {
-    return BindingDisplayName(ReadControllerValue(
-        shown_target, binding.key, has_defaults ? binding.default_expression : std::string{}));
+  const auto read_raw_expression = [&](const InputBinding& binding) {
+    return Trim(ReadControllerValue(shown_target, binding.key,
+                                    has_defaults ? binding.default_expression : std::string{}));
   };
-  const auto assign = [&](int index) {
+  const auto read_expression = [&](const InputBinding& binding) {
+    return BindingDisplayName(read_raw_expression(binding));
+  };
+  const auto assign = [&](int index, bool add) {
     if (!m_controller || !SDL_GameControllerGetAttached(m_controller))
     {
       RenderMessage("Control mapping", std::array<std::string, 1>{"No controller is connected."},
@@ -10408,10 +10428,20 @@ void Launcher::ControllerMappingSettings(bool wii, int port, bool per_game, Game
       return;
     }
     const InputBinding& binding = bindings[index];
-    const auto expression = CaptureControllerInput(
-        binding, index, static_cast<int>(bindings.size()), read_expression(binding));
+    auto expression = CaptureControllerInput(binding, index, static_cast<int>(bindings.size()),
+                                             read_expression(binding));
     if (!expression)
       return;
+    if (add && !expression->empty())
+    {
+      const std::string current = read_raw_expression(binding);
+      if (current.contains(*expression))
+      {
+        Toast("Already assigned");
+        return;
+      }
+      *expression = current + " | " + *expression;
+    }
     const ControllerTarget target = GetControllerTarget(wii, port, per_game, game, true);
     const bool profile_saved = WriteControllerValue(target, binding.key, *expression);
     bool game_profile_saved = true;
@@ -10437,7 +10467,7 @@ void Launcher::ControllerMappingSettings(bool wii, int port, bool per_game, Game
     std::string description =
         "Assigns this emulated Dolphin control to a Switch controller input. Press A, then press "
         "or move the desired physical control; holding Plus clears the binding and holding Minus "
-        "cancels.";
+        "cancels. Y adds another button, and either of them then works.";
     if (binding.key == "Triforce/Test")
     {
       kind = "Triforce cabinet input";
@@ -10510,11 +10540,13 @@ void Launcher::ControllerMappingSettings(bool wii, int port, bool per_game, Game
           rows.push_back(
               {binding.label, read_expression(binding), true, false, false, true, false});
           rows.back().action = "Assign";
+          if (!read_raw_expression(binding).empty())
+            rows.back().second_action = "Add a button";
         }
         return rows;
       },
-      [&](int index, int) {
-        assign(index);
+      [&](int index, int delta) {
+        assign(index, delta == SECOND_ACTION);
         return false;
       },
       {}, {}, show_info);
