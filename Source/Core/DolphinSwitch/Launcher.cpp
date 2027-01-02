@@ -1655,6 +1655,10 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
      "new entries into Dolphin's game configuration."},
     {"Riivolution XML", "Game modification",
      "Selects a Riivolution XML file and saves its replacement-file options for this game."},
+    {"Add the mod as its own game", "Game modification",
+     "Adds the mod to the library as a game of its own, with its own name, cover and settings. "
+     "The original game then starts without it. Both use the same save, unless the mod has one of "
+     "its own."},
     {"Cheat engine", "Cheat engine",
      "Enables or disables Dolphin's patch, Action Replay and Gecko execution for this game."},
 
@@ -4735,6 +4739,8 @@ void Launcher::StartGameScan(std::vector<std::string> sources, bool replace)
     CancelQueuedCoverDecodes();
   RefreshConfiguredUsbSources();
   sources = replace ? m_sources : std::move(sources);
+  if (replace)
+    sources.push_back(Tools::GetModGamesDirectory());
   m_usb_locations = Storage::ListUsbLocations();
   m_reserved_library_ids.clear();
   for (const LibraryIdentityRecord& record : m_library_identities)
@@ -11803,15 +11809,24 @@ void Launcher::GameModsSettings(Game* game)
             "This title does not expose a Dolphin game ID.");
     return;
   }
-  (void)RestoreRiivolutionProfile(*game);
+  // A mod that is a game of its own is its preset.
+  const bool mod_game = Lower(game->path).ends_with(".json");
+  if (!mod_game)
+    (void)RestoreRiivolutionProfile(*game);
 
   const std::string default_descriptor =
       File::GetUserPath(D_RIIVOLUTION_IDX) + "Presets/" + game->key + ".json";
-  std::string descriptor = GetGameSetting(*game, "Riivolution", "Preset").value_or("");
+  std::string descriptor =
+      mod_game ? game->path : GetGameSetting(*game, "Riivolution", "Preset").value_or("");
+  std::string base_path = game->path;
   std::string xml;
   if (const auto saved = DiscIO::ParseGameModDescriptorFile(descriptor);
       saved && saved->riivolution && !saved->riivolution->patches.empty())
+  {
     xml = saved->riivolution->patches.front().xml;
+    if (mod_game)
+      base_path = saved->base_file;
+  }
   if (descriptor.empty())
     descriptor = default_descriptor;
 
@@ -11826,13 +11841,16 @@ void Launcher::GameModsSettings(Game* game)
         const std::string cheat_label = cheats ? "Enabled" : "Disabled";
         const std::string enabled =
             Lower(GetGameSetting(*game, "Riivolution", "Enabled").value_or("True"));
-        const bool riivolution = !xml.empty() && (enabled == "true" || enabled == "1");
-        std::vector<Row> rows{{"Riivolution", riivolution ? "Enabled" : "Disabled", !xml.empty()},
-                              {"Riivolution XML", xml.empty() ? "Choose patch set" : FileName(xml),
-                               true, false, false, true, xml.empty()},
-                              {"Download Gecko codes", "GameTDB / RC24", true, false, false},
-                              {"Cheat engine", cheat_label}};
-        rows.reserve(mods.size() + 5);
+        const bool riivolution = !xml.empty() && (mod_game || enabled == "true" || enabled == "1");
+        std::vector<Row> rows{
+            {"Riivolution", riivolution ? "Enabled" : "Disabled", !xml.empty() && !mod_game},
+            {"Riivolution XML", xml.empty() ? "Choose patch set" : FileName(xml), true, false,
+             false, true, xml.empty()},
+            {"Add the mod as its own game", mod_game ? "Added" : ">", !xml.empty() && !mod_game,
+             false, false},
+            {"Download Gecko codes", "GameTDB / RC24", true, false, false},
+            {"Cheat engine", cheat_label}};
+        rows.reserve(mods.size() + 6);
         if (!mods.empty())
         {
           const bool only_gecko = std::ranges::all_of(
@@ -11874,7 +11892,7 @@ void Launcher::GameModsSettings(Game* game)
           bool active = false;
           std::string error;
           const Tools::Result result = Tools::CreateRiivolutionPreset(
-              game->path, game->game_id, game->revision,
+              base_path, game->game_id, game->revision,
               game->metadata ? game->metadata->GetDiscNumber() : 0, selected, descriptor,
               [&](DiscIO::Riivolution::Disc& disc, std::string& root) {
                 if (!RiivolutionOptions(*game, disc, root))
@@ -11883,7 +11901,11 @@ void Launcher::GameModsSettings(Game* game)
                 return true;
               },
               &error);
-          if (result == Tools::Result::Success)
+          if (result == Tools::Result::Success && mod_game)
+          {
+            xml = selected;
+          }
+          else if (result == Tools::Result::Success)
           {
             const std::string previous =
                 Lower(GetGameSetting(*game, "Riivolution", "Enabled").value_or("True"));
@@ -11905,6 +11927,26 @@ void Launcher::GameModsSettings(Game* game)
         }
         else if (index == 2)
         {
+          std::string name = FileName(xml);
+          name.erase(std::min(name.size(), name.rfind('.')));
+          if (!PromptText("Name of the game", name, &name, false, false) || name.empty())
+            return false;
+          std::string error;
+          const Tools::Result result = Tools::AddModGame(descriptor, name, &error);
+          if (result != Tools::Result::Success)
+          {
+            RenderMessage(
+                "Riivolution setup failed",
+                std::array<std::string, 1>{error.empty() ? Tools::ResultMessage(result) : error});
+            return false;
+          }
+          // The game itself is without the mod again.
+          (void)SetGameSetting(*game, "Riivolution", "Enabled", "False");
+          m_library_refresh_requested = true;
+          Toast("Added to the library");
+        }
+        else if (index == 3)
+        {
           std::size_t added = 0;
           std::string error;
           const std::string database_id =
@@ -11925,13 +11967,13 @@ void Launcher::GameModsSettings(Game* game)
                 std::array<std::string, 1>{error.empty() ? Tools::ResultMessage(result) : error});
           reload();
         }
-        else if (index == 3)
+        else if (index == 4)
         {
           TogglePerGameBool(*game, "Core", "EnableCheats", Config::Get(Config::MAIN_ENABLE_CHEATS));
         }
-        else if (index >= 5 && index - 5 < static_cast<int>(mods.size()))
+        else if (index >= 6 && index - 6 < static_cast<int>(mods.size()))
         {
-          const Tools::ModEntry mod = mods[index - 5];
+          const Tools::ModEntry mod = mods[index - 6];
           std::string error;
           const Tools::Result result = Tools::SetGameModEnabled(
               game->game_id, game->revision, mod.type, mod.index, !mod.enabled, &error);
@@ -11946,6 +11988,8 @@ void Launcher::GameModsSettings(Game* game)
         return false;
       },
       [&](int index) {
+        if (mod_game && index <= 2)
+          return false;
         if (index == 0 || index == 1)
         {
           const bool saved = index == 0 ?
@@ -11960,15 +12004,15 @@ void Launcher::GameModsSettings(Game* game)
           game->has_game_config = RegularFileExists(GameIniPath(*game));
           return saved;
         }
-        if (index == 3)
+        if (index == 4)
         {
           const bool saved = SetGameSetting(*game, "Core", "EnableCheats", std::nullopt);
           game->has_game_config = RegularFileExists(GameIniPath(*game));
           return saved;
         }
-        if (index < 5 || index - 5 >= static_cast<int>(mods.size()))
+        if (index < 6 || index - 6 >= static_cast<int>(mods.size()))
           return false;
-        const Tools::ModEntry mod = mods[index - 5];
+        const Tools::ModEntry mod = mods[index - 6];
         std::string error;
         const Tools::Result result = Tools::SetGameModEnabled(game->game_id, game->revision,
                                                               mod.type, mod.index, false, &error);
@@ -15958,6 +16002,11 @@ void Launcher::PerGameMenu(Game* game, bool* launch, bool* rescan)
         if (m_pending_launch)
         {
           *launch = true;
+          return;
+        }
+        if (m_library_refresh_requested)
+        {
+          *rescan = true;
           return;
         }
       }

@@ -1105,6 +1105,42 @@ Result ResetWiiNetworkConfiguration(std::string* error)
   return Result::Success;
 }
 
+std::string GetModGamesDirectory()
+{
+  return File::GetUserPath(D_RIIVOLUTION_IDX) + "Games/";
+}
+
+Result AddModGame(const std::string& preset_path, const std::string& name, std::string* error)
+{
+  auto descriptor = DiscIO::ParseGameModDescriptorFile(preset_path);
+  if (!descriptor)
+  {
+    SetError(error, "The Riivolution settings could not be read.");
+    return Result::InvalidData;
+  }
+  descriptor->display_name = name;
+
+  std::size_t length = std::min<std::size_t>(name.size(), 80);
+  while (length < name.size() && (static_cast<unsigned char>(name[length]) & 0xC0) == 0x80)
+    --length;  // (not in the middle of a character)
+  std::string file_name = name.substr(0, length);
+  for (char& c : file_name)
+  {
+    if (static_cast<unsigned char>(c) < 0x20 || std::string_view("<>:\"/\\|?*.").contains(c))
+      c = '_';
+  }
+  const std::string base = GetModGamesDirectory() + file_name;
+  std::string path = base + ".json";
+  for (int number = 2; File::Exists(path); ++number)
+    path = fmt::format("{} ({}).json", base, number);
+  if (!File::CreateFullPath(path) || !DiscIO::WriteGameModDescriptorFile(path, *descriptor, true))
+  {
+    SetError(error, "The game could not be added to the library.");
+    return Result::IoError;
+  }
+  return Result::Success;
+}
+
 Result CreateRiivolutionPreset(
     const std::string& base_game_path, const std::string& game_id, u16 revision, u8 disc_number,
     const std::string& xml_path, const std::string& output_path,
@@ -1162,9 +1198,11 @@ Result CreateRiivolutionPreset(
     DiscIO::Riivolution::ApplyGameModDescriptorOptions(&*disc, *saved);
   if (!configure(*disc, root))
     return Result::Cancelled;
-  DiscIO::GameModDescriptor descriptor;
+  // (a mod that is a game of its own keeps its name)
+  DiscIO::GameModDescriptor descriptor = previous.value_or(DiscIO::GameModDescriptor{});
   descriptor.base_file = base_game_path;
-  descriptor.display_name = "Riivolution - " + game_id;
+  if (descriptor.display_name.empty())
+    descriptor.display_name = "Riivolution - " + game_id;
   DiscIO::GameModDescriptorRiivolution riivolution;
   DiscIO::GameModDescriptorRiivolutionPatch patch;
   patch.xml = xml_path;

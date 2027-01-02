@@ -173,6 +173,10 @@ struct WiiNetworkStatus
 WiiNetworkStatus GetWiiNetworkStatus();
 Result ResetWiiNetworkConfiguration(std::string* error = nullptr);
 
+// Mods that are games of their own in the library
+std::string GetModGamesDirectory();
+Result AddModGame(const std::string& preset_path, const std::string& name,
+                  std::string* error = nullptr);
 Result CreateRiivolutionPreset(
     const std::string& base_game_path, const std::string& game_id, u16 revision, u8 disc_number,
     const std::string& xml_path, const std::string& output_path,
