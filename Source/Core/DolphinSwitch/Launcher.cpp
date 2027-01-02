@@ -2027,7 +2027,9 @@ private:
   void RunRows(std::string_view title, std::string_view context,
                const std::function<std::vector<Row>()>& rows,
                const std::function<bool(int, int)>& action, std::function<bool(int)> reset = {},
-               std::function<bool(int)> resettable = {}, std::function<void(int)> show_info = {});
+               std::function<bool(int)> resettable = {}, std::function<void(int)> show_info = {},
+               const std::function<float(const SDL_FRect&)>& draw_top = {});
+  float DrawWiiMemory(const SDL_FRect& panel, const Tools::WiiMemory& memory);
   void RunNote(std::string_view title, std::string_view context, std::string_view text);
 
   template <typename T>
@@ -5506,7 +5508,8 @@ ui::Row Launcher::DisplayRow(const Row& row) const
 void Launcher::RunRows(std::string_view title, std::string_view context,
                        const std::function<std::vector<Row>()>& rows_provider,
                        const std::function<bool(int, int)>& action, std::function<bool(int)> reset,
-                       std::function<bool(int)> resettable, std::function<void(int)> show_info)
+                       std::function<bool(int)> resettable, std::function<void(int)> show_info,
+                       const std::function<float(const SDL_FRect&)>& draw_top)
 {
   const SettingsPage open(m_rail);
   const bool per_game = m_rail && !m_rail->game.empty() && title != "Game Boy Advance link" &&
@@ -5543,7 +5546,13 @@ void Launcher::RunRows(std::string_view title, std::string_view context,
   ui::List list;
   SDL_FRect button{};
   const PageScope page(&m_page, [&] {
-    const SDL_FRect panel = DrawPageFrame(Tr(title), {}, Tr(context));
+    SDL_FRect panel = DrawPageFrame(Tr(title), {}, Tr(context));
+    if (draw_top)
+    {
+      const float height = draw_top(panel) + 16;
+      panel.y += height;
+      panel.h -= height;
+    }
     const int button_index = button_row();
     if (button_index < 0)
     {
@@ -5661,6 +5670,70 @@ void Launcher::RunRows(std::string_view title, std::string_view context,
     if (button_row() >= 0)
       m_footer_hits.emplace_back(button, BUTTON_TAP);
   }
+}
+
+// How full the Wii's memory is, at the top of a page. Returns the height it took.
+float Launcher::DrawWiiMemory(const SDL_FRect& panel, const Tools::WiiMemory& memory)
+{
+  constexpr float INSET = 24;
+  constexpr float BAR_HEIGHT = 16;
+  constexpr float BAR_GAP = 3;
+  constexpr int NOTE_SIZE = 18;
+  constexpr u32 ALMOST_FULL = 128;
+  const float x = panel.x + INSET;
+  const float width = panel.w - INSET * 2;
+  const bool full = memory.Free() == 0;
+  const std::string note =
+      full ? Tr("Games may not be able to save until you uninstall something.") : std::string{};
+  const int note_lines =
+      full ? std::min(2, static_cast<int>(ui::Wrap(note, width, NOTE_SIZE).size())) : 0;
+  const float height = 130 + note_lines * ui::LineHeight(NOTE_SIZE) + (full ? 6 : 0);
+  ui::Round({panel.x, panel.y, panel.w, height}, 22, ui::TILE);
+
+  const std::string blocks = std::to_string(memory.Used()) + " / " +
+                             std::to_string(Tools::WiiMemory::TOTAL) + " " + Tr("blocks");
+  const float blocks_width = ui::TextWidth(blocks, 20) + 2;
+  const SDL_Color blocks_color = full                        ? ui::WARNING :
+                                 memory.Free() < ALMOST_FULL ? ui::ORANGE :
+                                                               ui::SOFT;
+  ui::Symbol(ui::Icon::Card, x + 13, panel.y + 34, 28, ui::INK);
+  ui::Line({x + 38, panel.y + 16, width - 38 - blocks_width - 16, 36}, Tr("Wii memory"), 22,
+           ui::INK, -1, false, true);
+  ui::Line({x + width - blocks_width, panel.y + 16, blocks_width, 36}, blocks, 20, blocks_color, 1);
+
+  const struct
+  {
+    std::string_view label;
+    u32 blocks;
+    SDL_Color color;
+  } parts[] = {{"Games", memory.games, ui::ACCENT},
+               {"Saves", memory.saves, ui::GREEN},
+               {"Free", memory.Free(), ui::SWITCH_OFF}};
+  const u32 shown = std::max(memory.Used(), Tools::WiiMemory::TOTAL);
+  u32 left = shown;
+  float bar_x = x;
+  float legend_x = x;
+  for (const auto& part : parts)
+  {
+    if (part.blocks != 0)
+    {
+      // (the last part up to the end of the bar)
+      const float room = x + width - bar_x;
+      left -= part.blocks;
+      const float bar_width =
+          left == 0 ? room : std::min(room, std::max(BAR_HEIGHT, width * part.blocks / shown));
+      ui::Round({bar_x, panel.y + 62, bar_width, BAR_HEIGHT}, 5, part.color);
+      bar_x += bar_width + BAR_GAP;
+    }
+    const std::string text = Tr(part.label) + "  " + std::to_string(part.blocks);
+    const float text_width = ui::TextWidth(text, 17) + 2;
+    ui::Round({legend_x, panel.y + 97, 12, 12}, 6, part.color);
+    ui::Line({legend_x + 20, panel.y + 90, text_width, 26}, text, 17, ui::SOFT);
+    legend_x += 20 + text_width + 26;
+  }
+  if (full)
+    ui::Wrapped(x, panel.y + 124, width, note, NOTE_SIZE, 2, ui::WARNING);
+  return height;
 }
 
 // A page that only says something.
@@ -12159,6 +12232,21 @@ void Launcher::InstallWAD()
           false, "Replace"))
     return;
 
+  Tools::WiiMemory memory;
+  u32 blocks = 0;
+  RunBusyTask("Install WAD", FileName(path), [&] {
+    memory = Tools::GetWiiMemory();
+    blocks = Tools::GetWADBlocks(path);
+  });
+  if (!replaced && blocks > memory.Free() &&
+      !Confirm("Not enough Wii memory",
+               std::array<std::string, 3>{
+                   Tr("Needed:") + " " + std::to_string(blocks) + " " + Tr("blocks"),
+                   Tr("Free:") + " " + std::to_string(memory.Free()) + " " + Tr("blocks"),
+                   Tr("Games may not be able to save until you uninstall something.")},
+               false, "Install anyway"))
+    return;
+
   std::string error;
   Tools::Result result = Tools::Result::IoError;
   RunBusyTask("Installing Wii content", FileName(path),
@@ -12177,9 +12265,11 @@ void Launcher::InstalledContentManager()
 {
   constexpr int FIRST_TITLE_ROW = 4;
   std::vector<Tools::InstalledTitle> titles;
+  Tools::WiiMemory memory;
   std::string system_menu;
   const auto scan = [&] {
     titles = Tools::ListInstalledWiiTitles();
+    memory = Tools::GetWiiMemory();
     m_installed_titles = static_cast<int>(titles.size());
     system_menu = Tools::GetSystemMenuDescription();
   };
@@ -12221,8 +12311,12 @@ void Launcher::InstalledContentManager()
             {"Disc system update", "Use a Wii disc image", true, false, false},
             {"Install WAD", "Add channel to emulated NAND", true, false, false}};
         for (const auto& title : titles)
-          rows.push_back({title.name, title.system_title ? "System title" : "Installed channel",
-                          true, false, false, false, true});
+        {
+          rows.push_back({title.name,
+                          title.system_title ? Tr("System title") :
+                                               std::to_string(title.blocks) + " " + Tr("blocks"),
+                          true, false, false, false, false});
+        }
         return rows;
       },
       [&](int index, int) {
@@ -12323,7 +12417,8 @@ void Launcher::InstalledContentManager()
           reload();
         }
         return false;
-      });
+      },
+      {}, {}, {}, [&](const SDL_FRect& panel) { return DrawWiiMemory(panel, memory); });
 }
 
 void Launcher::NANDManager()
@@ -12445,9 +12540,11 @@ void Launcher::SaveDataSettings()
 {
   std::size_t wii_save_count = 0;
   bool nand_bad = false;
+  Tools::WiiMemory memory;
   const auto refresh = [&] {
     wii_save_count = Tools::ListWiiSaves().size();
     nand_bad = Tools::CheckNAND().bad;
+    memory = Tools::GetWiiMemory();
   };
   RunBusyTask("Save data & Wii NAND", "Scanning Dolphin user data", refresh);
   const auto card_row = [](std::string_view label, ExpansionInterface::Slot slot) {
@@ -12476,7 +12573,8 @@ void Launcher::SaveDataSettings()
           return true;
         RunBusyTask("Save data & Wii NAND", "Refreshing Dolphin user data", refresh);
         return false;
-      });
+      },
+      {}, {}, {}, [&](const SDL_FRect& panel) { return DrawWiiMemory(panel, memory); });
 }
 
 void Launcher::GameCubeNetworkSettings()

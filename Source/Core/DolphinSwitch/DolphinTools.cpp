@@ -18,6 +18,7 @@
 
 #include <fmt/format.h>
 
+#include "Common/Align.h"
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
 #include "Common/IniFile.h"
@@ -33,6 +34,7 @@
 #include "Core/HW/GCMemcard/GCMemcardUtils.h"
 #include "Core/HW/WiiSave.h"
 #include "Core/IOS/ES/ES.h"
+#include "Core/IOS/FS/FileSystem.h"
 #include "Core/IOS/IOS.h"
 #include "Core/IOS/Network/NCD/WiiNetConfig.h"
 #include "Core/IOS/Uids.h"
@@ -738,6 +740,51 @@ Result DeleteWiiSave(u64 title_id, std::string* error)
   return Result::Success;
 }
 
+static u32 ClustersToBlocks(u64 clusters)
+{
+  return static_cast<u32>(Common::DivideRoundingUp(clusters, IOS::HLE::FS::CLUSTERS_PER_BLOCK));
+}
+
+static_assert(WiiMemory::TOTAL == IOS::HLE::FS::USER_BLOCKS);
+
+WiiMemory GetWiiMemory()
+{
+  std::lock_guard nand_lock{s_nand_mutex};
+  IOS::HLE::Kernel ios;
+  const auto fs = ios.GetFS();
+  u64 save_clusters = 0;
+  // The title types of WiiUtils::CheckNAND that can have saves
+  for (const u32 type :
+       {0x00010000, 0x00010001, 0x00010003, 0x00010004, 0x00010005, 0x00010006, 0x00010007})
+  {
+    const std::string directory = fmt::format("/title/{:08x}", type);
+    const auto titles = fs->ReadDirectory(IOS::PID_KERNEL, IOS::PID_KERNEL, directory);
+    if (!titles)
+      continue;
+    for (const std::string& title : *titles)
+    {
+      if (const auto stats = fs->GetExtendedDirectoryStats(directory + "/" + title + "/data"))
+        save_clusters += stats->used_clusters;
+    }
+  }
+  const u32 used = ClustersToBlocks(WiiUtils::CheckNAND(ios).used_clusters_user);
+  WiiMemory memory;
+  memory.saves = std::min(used, ClustersToBlocks(save_clusters));
+  memory.games = used - memory.saves;
+  return memory;
+}
+
+u32 GetWADBlocks(const std::string& wad_path)
+{
+  const std::unique_ptr<DiscIO::VolumeWAD> wad = DiscIO::CreateWAD(wad_path);
+  if (!wad)
+    return 0;
+  u64 clusters = 0;
+  for (const IOS::ES::Content& content : wad->GetTMD().GetContents())
+    clusters += Common::DivideRoundingUp(content.size, IOS::HLE::FS::CLUSTER_SIZE);
+  return ClustersToBlocks(clusters);
+}
+
 std::vector<InstalledTitle> ListInstalledWiiTitles()
 {
   std::lock_guard nand_lock{s_nand_mutex};
@@ -779,6 +826,11 @@ std::vector<InstalledTitle> ListInstalledWiiTitles()
       title.revision = tmd.GetTitleVersion();
       title.region = tmd.GetRegion();
       title.bootable = IOS::ES::IsChannel(title_id);
+    }
+    if (const auto stats =
+            ios.GetFS()->GetExtendedDirectoryStats(Common::GetTitleContentPath(title_id)))
+    {
+      title.blocks = ClustersToBlocks(stats->used_clusters);
     }
     result.emplace_back(std::move(title));
   }

@@ -104,9 +104,26 @@ struct InstalledTitle
   DiscIO::Region region = DiscIO::Region::Unknown;
   bool system_title = false;
   bool bootable = false;
+  // What it takes up in the Wii's memory, without its save
+  u32 blocks = 0;
 };
 
 std::vector<InstalledTitle> ListInstalledWiiTitles();
+
+// The part of the Wii's memory that games and saves share, in the blocks that the Wii shows
+struct WiiMemory
+{
+  static constexpr u32 TOTAL = 2176;
+  u32 games = 0;
+  u32 saves = 0;
+
+  u32 Used() const { return games + saves; }
+  u32 Free() const { return Used() < TOTAL ? TOTAL - Used() : 0; }
+};
+
+WiiMemory GetWiiMemory();
+// What a WAD takes up once it is installed, or 0 when it can't be read
+u32 GetWADBlocks(const std::string& wad_path);
 // The installed and the WAD's title versions, when another version of the WAD's title is installed.
 std::optional<std::pair<u16, u16>> GetReplacedTitleVersions(const std::string& wad_path);
 // replace_other_version: the user agreed to replace another installed version.
