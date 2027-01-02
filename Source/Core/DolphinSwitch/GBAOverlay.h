@@ -27,6 +27,7 @@ void ReleaseTextures();
 // GameShare: the GBAs on these ports (one bit per port) are on the guests' own screens, not drawn
 // over this console's picture
 void SetGuestPorts(u32 ports);
+u32 GetGuestPorts();
 // The port's GBA screen as Draw last uploaded it (null while that GBA has shown nothing)
 const AbstractTexture* GetTexture(int port);
 }

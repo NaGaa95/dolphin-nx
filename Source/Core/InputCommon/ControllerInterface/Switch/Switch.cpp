@@ -25,6 +25,7 @@
 
 #ifdef __SWITCH2__
 #include "Common/nx2_gameshare.h"
+#include "DolphinSwitch/GameShare.h"
 #endif
 
 namespace ciface::Switch
@@ -843,7 +844,7 @@ private:
 #ifdef __SWITCH2__
 // A GameShare guest console (Common/nx2_gameshare): its controllers, merged, its six-axis sensor
 // and its rumble, read once per input update. The quick menu's chord is kept from the game, as on
-// the console's first controller.
+// the console's first controller, when guests can open that menu.
 class GuestState final : public InputState
 {
 public:
@@ -884,7 +885,8 @@ public:
   u64 GetButtons() const override
   {
     std::lock_guard lock{m_mutex};
-    if ((m_buttons & RUNTIME_OVERLAY_CHORD) == RUNTIME_OVERLAY_CHORD)
+    if ((m_buttons & RUNTIME_OVERLAY_CHORD) == RUNTIME_OVERLAY_CHORD &&
+        DolphinSwitch::GameShare::GuestsUseMenu())
       m_chord_latched = true;
     if (!m_chord_latched)
       return m_buttons;

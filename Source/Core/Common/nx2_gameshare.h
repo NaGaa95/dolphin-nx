@@ -69,8 +69,9 @@ bool nx2GameShareSwapRoles(void);
 void nx2GameShareSetSwapRoles(bool swap_roles);
 
 // The renderer's screens on the guests' windows. open makes what the renderer presents to one guest with (a swapchain
-// on window, an NWindow*) and returns false when it cannot; close destroys them all. Both run on the thread that calls
-// nx2GameShareBegin, nx2GameShareCloseScreen or nx2GameShareEnd, while the renderer does not present.
+// on window, an NWindow*) and returns false, leaving nothing on the window, when it cannot; close destroys them all.
+// Both run on the thread that calls nx2GameShareBegin, nx2GameShareCloseScreen or nx2GameShareEnd, while the renderer
+// does not present.
 typedef struct {
 	bool (*open)(int guest, void* window, int width, int height, void* user);
 	void (*close)(void* user);
@@ -79,8 +80,9 @@ typedef struct {
 
 // max_guests: how many consoles can join, 1 to NX2_GAMESHARE_MAX_GUESTS. screen: the renderer presents to the guests'
 // windows, and the session has separate views; NULL: the guests mirror this console. Opens the windows of max_guests
-// guests and the renderer's screens on them (before matchmaking, as the service expects), shows the matchmaking applet
-// (blocking until guests join or it is cancelled) and starts streaming. On failure, error holds the reason.
+// guests and the renderer's screens on them (before matchmaking, as the service expects), or of fewer guests when one
+// can't be opened, shows the matchmaking applet (blocking until guests join or it is cancelled) and starts streaming.
+// On failure, error holds the reason.
 Nx2GameShareResult nx2GameShareBegin(int max_guests, const Nx2GameShareScreen* screen, char* error, size_t error_size);
 // Once per frame: the guests' connection state
 void nx2GameShareUpdate(void);

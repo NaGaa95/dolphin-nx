@@ -1428,7 +1428,8 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
       }
       DolphinSwitch::RuntimeOverlay::SetGameShare(true, gameshare_player_name());
     }
-    DolphinSwitch::GameShare::Update(system);
+    if (DolphinSwitch::GameShare::Update(system))
+      DolphinSwitch::RuntimeOverlay::SetGameShare(true, gameshare_player_name());
 #endif
 
     if (boot_boost && ever_running.load(std::memory_order_acquire))
@@ -1693,6 +1694,8 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
   // (the backend that presented to the guest's screen is gone)
   DolphinSwitch::GameShare::End();
   DolphinSwitch::RuntimeOverlay::SetGameShare(false);
+  // (overlays show no frame rate for the launcher)
+  saltynx_stop();
   // (the launcher goes back to the TV's resolution at 60 Hz)
   if (nx2DisplaySetFrameGeneration(false))
     (void)nx2DisplayReapply();

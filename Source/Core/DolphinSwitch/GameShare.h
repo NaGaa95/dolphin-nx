@@ -48,13 +48,15 @@ bool Active();
 // Once the game runs: the emulation pauses, the backend opens the guests' screens, the system's
 // matchmaking applet runs and the guests take their players
 BeginResult Begin(Core::System& system, bool is_wii, std::string* error);
-// Every host loop iteration
-void Update(Core::System& system);
+// Every host loop iteration. Returns whether the players changed.
+bool Update(Core::System& system);
 Role GetRole();
 bool RoleAvailable(Role role);
 // The quick menu's GameShare player
 void SetRole(Core::System& system, Role role);
-// The guests' buttons for the quick menu, which they can't see (or open) when everyone plays a GBA
+// The guests open and use the quick menu too, unless everyone plays a GBA: they can't see it then
+bool GuestsUseMenu();
+// The guests' buttons for it
 u64 GetMenuButtons();
 // Once the core has shut down
 void End();

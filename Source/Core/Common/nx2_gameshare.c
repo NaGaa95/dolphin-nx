@@ -131,30 +131,32 @@ bool nx2GameShareGuestConnected(int guest)
 	return nx2GameShareActive() && nx2GameShareIsGuest(guest) && ((atomic_load(&s_guests) >> guest) & 1) != 0;
 }
 
-// The window of each guest's display, and the renderer's screen on it
-static bool nx2GameShareOpenWindows(int guests, const Nx2GameShareScreen* screen, char* error, size_t error_size)
+// The window of each guest's display, and the renderer's screen on it: for how many guests there are both
+static int nx2GameShareOpenWindows(int guests, const Nx2GameShareScreen* screen, char* error, size_t error_size)
 {
 	s_screen = *screen;
-	for (int guest = 0; guest < guests; guest++)
+	s_screenOpen = true;
+	while (s_guestWindowCount < guests)
 	{
+		const int guest = s_guestWindowCount;
 		char display[16];
 		snprintf(display, sizeof(display), "player%d", guest + 1);
 		const Result rc = nwindowCreateForDisplay(&s_guestWindows[guest], display);
 		if (R_FAILED(rc))
 		{
 			nx2GameShareFail(error, error_size, "opening a guest's display", rc);
-			return false;
+			break;
 		}
-		s_guestWindowCount = guest + 1;
-		s_screenOpen = true;
 		if (!s_screen.open(guest, &s_guestWindows[guest], NX2_GAMESHARE_GUEST_WIDTH, NX2_GAMESHARE_GUEST_HEIGHT,
 						   s_screen.user))
 		{
 			nx2GameShareError(error, error_size, "the renderer could not present to a guest's display");
-			return false;
+			nwindowClose(&s_guestWindows[guest]);
+			break;
 		}
+		s_guestWindowCount++;
 	}
-	return true;
+	return s_guestWindowCount;
 }
 
 Nx2GameShareResult nx2GameShareBegin(int max_guests, const Nx2GameShareScreen* screen, char* error, size_t error_size)
@@ -176,10 +178,14 @@ Nx2GameShareResult nx2GameShareBegin(int max_guests, const Nx2GameShareScreen* s
 	// a session with separate views (the session's work memory can leave too little room for the renderer after it).
 	// libounce sizes the windows 1280x720.
 	const bool separate_screen = screen && screen->open;
-	if (separate_screen && !nx2GameShareOpenWindows(max_guests, screen, error, error_size))
+	if (separate_screen)
 	{
-		nx2GameShareCloseWindows();
-		return Nx2GameShare_Failed;
+		max_guests = nx2GameShareOpenWindows(max_guests, screen, error, error_size);
+		if (max_guests == 0)
+		{
+			nx2GameShareCloseWindows();
+			return Nx2GameShare_Failed;
+		}
 	}
 	atomic_store(&s_separate, separate_screen);
 

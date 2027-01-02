@@ -232,6 +232,11 @@ void SetGuestPorts(u32 ports)
   s_guest_ports.store(ports, std::memory_order_relaxed);
 }
 
+u32 GetGuestPorts()
+{
+  return s_guest_ports.load(std::memory_order_relaxed);
+}
+
 const AbstractTexture* GetTexture(int port)
 {
   if (port < 0 || static_cast<size_t>(port) >= SLOT_COUNT)

@@ -677,6 +677,24 @@ bool HasGBA()
   return std::ranges::any_of(s_gba_ports, [](bool connected) { return connected; });
 }
 
+void RefreshGBAPorts()
+{
+  for (int port = 0; port < 4; ++port)
+  {
+    s_gba_ports[port] =
+        Config::Get(Config::GetInfoForSIDevice(port)) == SerialInterface::SIDEVICE_GC_GBA_EMULATED;
+  }
+}
+
+// The GBAs over this console's picture: a GameShare guest has its own on its own screen.
+std::array<bool, 4> GetShownGBAs()
+{
+  std::array<bool, 4> shown = s_gba_ports;
+  for (std::size_t port = 0; port < shown.size(); ++port)
+    shown[port] = shown[port] && !((GBAOverlay::GetGuestPorts() >> port) & 1);
+  return shown;
+}
+
 enum class FrameGenItem
 {
   Toggle,
@@ -1079,7 +1097,7 @@ void ActivateSelection()
       break;
     case MAIN_SCREEN_LAYOUT:
       SetPage(Page::ScreenLayout);
-      ScreenLayout::BeginEdit(s_gba_ports);
+      ScreenLayout::BeginEdit(GetShownGBAs());
       break;
     case MAIN_FRAME_GENERATION:
       if (IsFrameGenBackendSupported())
@@ -1460,7 +1478,6 @@ int MainPageRowCount()
 {
   int rows = 11 + (s_is_wii ? 2 : 0) + (HasGBA() ? 1 : 0);
 #ifdef __SWITCH2__
-  ++rows;
   if (s_gameshare)
     ++rows;
 #endif
@@ -1779,9 +1796,7 @@ void BeginSession(std::string game_path, std::string game_id, unsigned revision,
   s_game_path = std::move(game_path);
   s_game_id = std::move(game_id);
   s_revision = revision;
-  for (int port = 0; port < 4; ++port)
-    s_gba_ports[port] =
-        Config::Get(Config::GetInfoForSIDevice(port)) == SerialInterface::SIDEVICE_GC_GBA_EMULATED;
+  RefreshGBAPorts();
   if (s_game_id.empty())
   {
     s_game_id = SConfig::GetInstance().GetGameID();
@@ -2085,6 +2100,8 @@ void SetGameShare(bool active, std::string player, std::string status)
   std::lock_guard lock{s_mutex};
   s_gameshare = active;
   s_gameshare_player = std::move(player);
+  if (active)
+    RefreshGBAPorts();
   if (status.empty())
     return;
   s_status = std::move(status);

@@ -250,15 +250,16 @@ BeginResult Begin(Core::System& system, bool is_wii, std::string* error)
   }
 }
 
-void Update(Core::System& system)
+bool Update(Core::System& system)
 {
   nx2GameShareUpdate();
   const int guests = CountGuests();
   if (guests == s_guests.load())
-    return;
+    return false;
   s_guests.store(guests);
   Core::CPUThreadGuard guard(system);
   ApplyRoles();
+  return true;
 }
 
 Role GetRole()
@@ -281,10 +282,15 @@ void SetRole(Core::System& system, Role role)
   ApplyRoles();
 }
 
+bool GuestsUseMenu()
+{
+  return s_role.load() != Role::EveryoneGBA;
+}
+
 u64 GetMenuButtons()
 {
   u64 buttons = 0;
-  if (s_role.load() != Role::EveryoneGBA)
+  if (GuestsUseMenu())
   {
     for (int guest = 0; guest < MAX_GUESTS; ++guest)
       buttons |= nx2GameShareGetGuestButtons(guest);
@@ -381,8 +387,9 @@ BeginResult Begin(Core::System&, bool, std::string* error)
     *error = "GameShare needs a Nintendo Switch 2";
   return BeginResult::Failed;
 }
-void Update(Core::System&)
+bool Update(Core::System&)
 {
+  return false;
 }
 Role GetRole()
 {
@@ -394,6 +401,10 @@ bool RoleAvailable(Role)
 }
 void SetRole(Core::System&, Role)
 {
+}
+bool GuestsUseMenu()
+{
+  return false;
 }
 u64 GetMenuButtons()
 {
