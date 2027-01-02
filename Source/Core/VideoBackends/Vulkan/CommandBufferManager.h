@@ -82,17 +82,16 @@ public:
                            uint32_t present_image_index = 0xFFFFFFFF);
 
 #ifdef __SWITCH2__
-  // A second swapchain image (GameShare's guest screen), presented when the current command buffer
-  // is submitted with a present: the submission waits for acquired before its transfers and
+  // Another swapchain's image (a GameShare guest's screen), presented when the current command
+  // buffer is submitted with a present: the submission waits for acquired before its transfers and
   // signals rendered, which that present waits for
-  void SetExtraPresent(VkSwapchainKHR swap_chain, u32 image_index, VkSemaphore acquired,
+  static constexpr u32 MAX_EXTRA_PRESENTS = 3;
+  void AddExtraPresent(VkSwapchainKHR swap_chain, u32 image_index, VkSemaphore acquired,
                        VkSemaphore rendered)
   {
     CmdBufferResources& resources = m_command_buffers[m_current_cmd_buffer];
-    resources.extra_swap_chain = swap_chain;
-    resources.extra_image_index = image_index;
-    resources.extra_acquired = acquired;
-    resources.extra_rendered = rendered;
+    resources.extra_presents[resources.extra_present_count++] = {swap_chain, image_index, acquired,
+                                                                 rendered};
   }
 #endif
 
@@ -123,6 +122,16 @@ private:
 
   const u32 DESCRIPTOR_SETS_PER_POOL = 1024;
 
+#ifdef __SWITCH2__
+  struct ExtraPresent
+  {
+    VkSwapchainKHR swap_chain;
+    u32 image_index;
+    VkSemaphore acquired;
+    VkSemaphore rendered;
+  };
+#endif
+
   struct CmdBufferResources
   {
     // [0] - Init (upload) command buffer, [1] - draw command buffer
@@ -134,10 +143,8 @@ private:
     bool init_command_buffer_used = false;
     bool semaphore_used = false;
 #ifdef __SWITCH2__
-    VkSwapchainKHR extra_swap_chain = VK_NULL_HANDLE;
-    u32 extra_image_index = 0;
-    VkSemaphore extra_acquired = VK_NULL_HANDLE;
-    VkSemaphore extra_rendered = VK_NULL_HANDLE;
+    std::array<ExtraPresent, MAX_EXTRA_PRESENTS> extra_presents = {};
+    u32 extra_present_count = 0;
 #endif
     std::atomic<bool> waiting_for_submit{false};
     u32 frame_index = 0;

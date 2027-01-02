@@ -2080,14 +2080,14 @@ void ToggleVBISkipForSession()
 }
 
 #ifdef __SWITCH2__
-void SetGameShare(bool active, std::string player, bool announce)
+void SetGameShare(bool active, std::string player, std::string status)
 {
   std::lock_guard lock{s_mutex};
   s_gameshare = active;
   s_gameshare_player = std::move(player);
-  if (!announce)
+  if (status.empty())
     return;
-  s_status = "The other console plays " + s_gameshare_player;
+  s_status = std::move(status);
   s_status_until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
 }
 #endif

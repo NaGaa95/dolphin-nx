@@ -9,7 +9,9 @@
 #include <array>
 #include <atomic>
 #include <string>
+#include <vector>
 
+#include "AudioCommon/Mixer.h"
 #include "Common/Config/Config.h"
 #include "Common/nx2_gameshare.h"
 #include "Core/Config/MainSettings.h"
@@ -29,14 +31,19 @@ namespace DolphinSwitch::GameShare
 {
 namespace
 {
-constexpr char GUEST_DEVICE[] = "GameShare/0/Joypad";
 constexpr int PORT_COUNT = 4;
-// The GBA role's port (GameCube port 2)
+constexpr int MAX_GUESTS = NX2_GAMESHARE_MAX_GUESTS;
+static_assert(MAX_GUESTS == AbstractGfx::MAX_GUEST_SCREENS);
+// The first guest's GBA (GameCube port 2), and then the next guests'
 constexpr int GBA_PORT = 1;
 
 bool s_requested = false;
 bool s_is_wii = false;
 std::atomic<Role> s_role{Role::Player2};
+// The guests that have a player: a guest keeps it when it leaves
+std::atomic<int> s_guests{1};
+// Each GBA is heard by its player only
+std::atomic<bool> s_split_gbas{false};
 bool s_devices_saved = false;
 std::array<std::string, PORT_COUNT> s_gc_devices;
 std::array<std::string, PORT_COUNT> s_wii_devices;
@@ -44,17 +51,17 @@ std::array<std::string, PORT_COUNT> s_gba_devices;
 std::array<SerialInterface::SIDevices, PORT_COUNT> s_si_devices{};
 std::array<WiimoteSource, PORT_COUNT> s_wiimote_sources{};
 
-// The backend's screen on the guest's window, made before matchmaking with the emulation paused
-bool OpenScreen(void* window, int, int, void*)
+// The backend's screens on the guests' windows, made before matchmaking with the emulation paused
+bool OpenScreen(int guest, void* window, int, int, void*)
 {
-  return g_gfx && g_gfx->OpenGuestScreen(window);
+  return g_gfx && g_gfx->OpenGuestScreen(guest, window);
 }
 
-void CloseScreen(void*)
+void CloseScreens(void*)
 {
-  // (a backend that already shut down closed its screen there)
+  // (a backend that already shut down closed its screens there)
   if (g_gfx)
-    g_gfx->CloseGuestScreen();
+    g_gfx->CloseGuestScreens();
 }
 
 std::string DeviceOf(InputConfig* config, int port)
@@ -87,21 +94,55 @@ void SaveDevices()
   s_devices_saved = true;
 }
 
-bool GBARole()
+bool GuestGBAs()
 {
-  return s_role.load() == Role::GBA && !s_is_wii;
+  const Role role = s_role.load();
+  return !s_is_wii && (role == Role::GBA || role == Role::EveryoneGBA);
 }
 
-// The guest takes its player's controller and the console's controllers move up behind it, in
-// order. In the GBA role, GameCube port 2 holds a GBA that the guest plays.
+// The guests up to the last one that has joined
+int CountGuests()
+{
+  int guests = s_guests.load();
+  for (int guest = guests; guest < MAX_GUESTS; ++guest)
+  {
+    if (nx2GameShareGuestConnected(guest))
+      guests = guest + 1;
+  }
+  return guests;
+}
+
+// What a guest's GameCube port holds, and what one of this console's does
+SerialInterface::SIDevices GetGuestSIDevice(int port)
+{
+  if (GuestGBAs())
+    return SerialInterface::SIDEVICE_GC_GBA_EMULATED;
+  const SerialInterface::SIDevices device = s_si_devices[port];
+  return device == SerialInterface::SIDEVICE_NONE ||
+                 device == SerialInterface::SIDEVICE_GC_GBA_EMULATED ?
+             SerialInterface::SIDEVICE_GC_CONTROLLER :
+             device;
+}
+
+SerialInterface::SIDevices GetOwnSIDevice(int port)
+{
+  const SerialInterface::SIDevices device = s_si_devices[port];
+  const bool player = port == 0 || device != SerialInterface::SIDEVICE_NONE;
+  return s_role.load() == Role::EveryoneGBA && player ? SerialInterface::SIDEVICE_GC_GBA_EMULATED :
+                                                        device;
+}
+
+// The guests take the controllers of their players and the console's controllers move up behind
+// them, in order. In the GBA roles, the guests' GameCube ports hold GBAs that they play.
 void ApplyRoles()
 {
-  const bool gba = GBARole();
-  const int guest = s_role.load() == Role::Player1 ? 0 : 1;
-  const auto source = [guest](const std::array<std::string, PORT_COUNT>& original, int port) {
-    return port < guest ? original[port] :
-           port == guest ? std::string(GUEST_DEVICE) :
-                           original[port - 1];
+  const int guests = s_guests.load();
+  const int first = s_role.load() == Role::Player1 ? 0 : 1;
+  const auto is_guest = [=](int port) { return port >= first && port < first + guests; };
+  const auto original = [=](int port) { return port < first ? port : port - guests; };
+  const auto source = [&](const std::array<std::string, PORT_COUNT>& devices, int port) {
+    return is_guest(port) ? "GameShare/" + std::to_string(port - first) + "/Joypad" :
+                            devices[original(port)];
   };
   {
     const auto lock = ControllerEmu::EmulatedController::GetStateLock();
@@ -109,36 +150,36 @@ void ApplyRoles()
     {
       SetDevice(Pad::GetConfig(), port, source(s_gc_devices, port));
       SetDevice(Wiimote::GetConfig(), port, source(s_wii_devices, port));
-      SetDevice(Pad::GetGBAConfig(), port,
-                gba && port == GBA_PORT ? std::string(GUEST_DEVICE) : s_gba_devices[port]);
+      SetDevice(Pad::GetGBAConfig(), port, source(s_gba_devices, port));
     }
   }
 
-  // The guest's port is plugged in, and the ports behind it follow their controllers. Never under
-  // the state lock: a Wii Remote source change refreshes the devices and takes the device mutex.
+  // The guests' GBAs are on their own screens, not over this console's picture
+  const bool split = GuestGBAs() && nx2GameShareSeparateActive();
+  GBAOverlay::SetGuestPorts(split ? ((1u << guests) - 1) << GBA_PORT : 0);
+  s_split_gbas.store(split);
+
+  // The guests' ports are plugged in, and the ports behind them follow their controllers. Never
+  // under the state lock: a Wii Remote source change refreshes the devices and takes the device
+  // mutex.
   Config::ConfigChangeCallbackGuard config_guard;
   for (int port = 0; port < PORT_COUNT; ++port)
   {
+    const bool guest = is_guest(port);
     if (s_is_wii)
     {
       Config::SetCurrent(Config::GetInfoForWiimoteSource(port),
-                         port < guest   ? s_wiimote_sources[port] :
-                         port == guest ? WiimoteSource::Emulated :
-                                         s_wiimote_sources[port - 1]);
-      continue;
+                         guest ? WiimoteSource::Emulated : s_wiimote_sources[original(port)]);
     }
-    SerialInterface::SIDevices device = port < guest   ? s_si_devices[port] :
-                                        port == guest ? SerialInterface::SIDEVICE_GC_CONTROLLER :
-                                                        s_si_devices[port - 1];
-    if (port == guest && s_si_devices[port] != SerialInterface::SIDEVICE_NONE &&
-        s_si_devices[port] != SerialInterface::SIDEVICE_GC_GBA_EMULATED)
-      device = s_si_devices[port];
-    if (gba && port == GBA_PORT)
-      device = SerialInterface::SIDEVICE_GC_GBA_EMULATED;
-    Config::SetCurrent(Config::GetInfoForSIDevice(port), device);
+    else
+    {
+      Config::SetCurrent(Config::GetInfoForSIDevice(port),
+                         guest ? GetGuestSIDevice(port) : GetOwnSIDevice(original(port)));
+    }
+    // (MixAudio takes the GBAs' sound from the mixer)
+    Config::SetCurrent(Config::MAIN_GBA_AUDIO_OUTPUT_ENABLED[port], split);
   }
-  // (the guest's GBA is on the guest's own screen, not over this console's picture)
-  GBAOverlay::SetGuestPort(gba && nx2GameShareSeparateActive() ? GBA_PORT : -1);
+  Config::SetCurrent(Config::MAIN_GBA_AUDIO_ROUTING_ENABLED, split);
 }
 
 void RestoreDevices()
@@ -179,21 +220,25 @@ BeginResult Begin(Core::System& system, bool is_wii, std::string* error)
   if (!s_requested || nx2GameShareActive())
     return BeginResult::Started;
   s_is_wii = is_wii;
-  Role role = static_cast<Role>(std::clamp(Config::Get(Config::MAIN_SWITCH_GAMESHARE_PLAYER), 0, 2));
-  if (role == Role::GBA && is_wii)
+  Role role = static_cast<Role>(
+      std::clamp(Config::Get(Config::MAIN_SWITCH_GAMESHARE_PLAYER), 0, ROLE_COUNT - 1));
+  if (!RoleAvailable(role))
     role = Role::Player2;
   s_role.store(role);
+  s_guests.store(1);
   nx2GameShareSetSwapRoles(role == Role::Player1);
   SaveDevices();
 
   // (the game waits, and nothing presents, while the matchmaking applet runs)
   Core::CPUThreadGuard guard(system);
-  static const Nx2GameShareScreen screen = {OpenScreen, CloseScreen, nullptr};
-  const bool separate = g_gfx && g_gfx->SupportsGuestScreen();
+  static const Nx2GameShareScreen screen = {OpenScreen, CloseScreens, nullptr};
+  const bool separate = g_gfx && g_gfx->SupportsGuestScreens();
+  const int max_guests = role == Role::EveryoneGBA ? MAX_GUESTS : 1;
   char text[256] = {};
-  switch (nx2GameShareBegin(separate ? &screen : nullptr, text, sizeof(text)))
+  switch (nx2GameShareBegin(max_guests, separate ? &screen : nullptr, text, sizeof(text)))
   {
   case Nx2GameShare_Started:
+    s_guests.store(CountGuests());
     ApplyRoles();
     return BeginResult::Started;
   case Nx2GameShare_Cancelled:
@@ -205,9 +250,15 @@ BeginResult Begin(Core::System& system, bool is_wii, std::string* error)
   }
 }
 
-void Update()
+void Update(Core::System& system)
 {
   nx2GameShareUpdate();
+  const int guests = CountGuests();
+  if (guests == s_guests.load())
+    return;
+  s_guests.store(guests);
+  Core::CPUThreadGuard guard(system);
+  ApplyRoles();
 }
 
 Role GetRole()
@@ -217,7 +268,7 @@ Role GetRole()
 
 bool RoleAvailable(Role role)
 {
-  return role != Role::GBA || !s_is_wii;
+  return !s_is_wii || (role != Role::GBA && role != Role::EveryoneGBA);
 }
 
 void SetRole(Core::System& system, Role role)
@@ -230,21 +281,82 @@ void SetRole(Core::System& system, Role role)
   ApplyRoles();
 }
 
+u64 GetMenuButtons()
+{
+  u64 buttons = 0;
+  if (s_role.load() != Role::EveryoneGBA)
+  {
+    for (int guest = 0; guest < MAX_GUESTS; ++guest)
+      buttons |= nx2GameShareGetGuestButtons(guest);
+  }
+  return buttons;
+}
+
 void End()
 {
-  GBAOverlay::SetGuestPort(-1);
+  GBAOverlay::SetGuestPorts(0);
+  s_split_gbas.store(false);
   RestoreDevices();
   nx2GameShareEnd();
   s_requested = false;
 }
 
-void CopyFrameToGuest()
+void CopyFrameToGuests()
 {
   if (!g_gfx || !nx2GameShareSeparateActive())
     return;
-  // The guest's GBA, once it shows something; else this console's picture
-  const AbstractTexture* texture = GBARole() ? GBAOverlay::GetTexture(GBA_PORT) : nullptr;
-  g_gfx->CopyToGuestScreen(texture);
+  for (int guest = 0; guest < MAX_GUESTS; ++guest)
+  {
+    if (!nx2GameShareGuestConnected(guest))
+      continue;
+    // The guest's GBA, once it shows something; else this console's picture
+    g_gfx->CopyToGuestScreen(guest,
+                             GuestGBAs() ? GBAOverlay::GetTexture(GBA_PORT + guest) : nullptr);
+  }
+}
+
+void MixAudio(Mixer& mixer, s16* samples, u32 frames, int volume)
+{
+  if (!nx2GameShareSeparateActive())
+    return;
+  if (!s_split_gbas.load())
+  {
+    for (int guest = 0; guest < MAX_GUESTS; ++guest)
+      nx2GameShareWriteGuestAudio(guest, samples, frames);
+    return;
+  }
+
+  const std::size_t count = std::size_t{frames} * 2;
+  const auto mix = [count](s16* target, const std::vector<s16>& sound) {
+    for (std::size_t i = 0; i < count; ++i)
+      target[i] = static_cast<s16>(std::clamp(target[i] + sound[i], -32768, 32767));
+  };
+  // (the audio thread's)
+  static std::array<std::vector<s16>, PORT_COUNT> gbas;
+  static std::vector<s16> guest_samples;
+  const int guests = s_guests.load();
+  for (int port = 0; port < PORT_COUNT; ++port)
+  {
+    std::vector<s16>& gba = gbas[port];
+    gba.resize(count);
+    mixer.MixGBA(port, gba.data(), frames);
+    if (volume != 100)
+    {
+      for (s16& sample : gba)
+        sample = static_cast<s16>(sample * volume / 100);
+    }
+  }
+  for (int guest = 0; guest < guests; ++guest)
+  {
+    guest_samples.assign(samples, samples + count);
+    mix(guest_samples.data(), gbas[GBA_PORT + guest]);
+    nx2GameShareWriteGuestAudio(guest, guest_samples.data(), frames);
+  }
+  for (int port = 0; port < PORT_COUNT; ++port)
+  {
+    if (port < GBA_PORT || port >= GBA_PORT + guests)
+      mix(samples, gbas[port]);
+  }
 }
 }  // namespace DolphinSwitch::GameShare
 
@@ -269,7 +381,7 @@ BeginResult Begin(Core::System&, bool, std::string* error)
     *error = "GameShare needs a Nintendo Switch 2";
   return BeginResult::Failed;
 }
-void Update()
+void Update(Core::System&)
 {
 }
 Role GetRole()
@@ -283,10 +395,17 @@ bool RoleAvailable(Role)
 void SetRole(Core::System&, Role)
 {
 }
+u64 GetMenuButtons()
+{
+  return 0;
+}
 void End()
 {
 }
-void CopyFrameToGuest()
+void CopyFrameToGuests()
+{
+}
+void MixAudio(Mixer&, s16*, u32, int)
 {
 }
 }  // namespace DolphinSwitch::GameShare

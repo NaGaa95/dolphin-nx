@@ -114,14 +114,16 @@ public:
   virtual void PresentBackbuffer() {}
 
 #ifdef __SWITCH2__
-  // GameShare's guest screen (DolphinSwitch/GameShare): a second swapchain on the guest's window
+  // GameShare's guest screens (DolphinSwitch/GameShare): another swapchain on each guest's window
   // (an NWindow*). CopyToGuestScreen, between the frame's drawing and PresentBackbuffer, scales
-  // source (the bound backbuffer when null) into it, letterboxed, and PresentBackbuffer presents it
-  // too. A backend that cannot present there keeps these, and the guest mirrors the host's screen.
-  virtual bool SupportsGuestScreen() const { return false; }
-  virtual bool OpenGuestScreen(void* window) { return false; }
-  virtual void CloseGuestScreen() {}
-  virtual void CopyToGuestScreen(const AbstractTexture* source) {}
+  // source (the bound backbuffer when null) into a guest's, letterboxed, and PresentBackbuffer
+  // presents them too. A backend that cannot present there keeps these, and the guests mirror the
+  // host's screen.
+  static constexpr int MAX_GUEST_SCREENS = 3;
+  virtual bool SupportsGuestScreens() const { return false; }
+  virtual bool OpenGuestScreen(int guest, void* window) { return false; }
+  virtual void CloseGuestScreens() {}
+  virtual void CopyToGuestScreen(int guest, const AbstractTexture* source) {}
 #endif
 
   // Shader modules/objects.

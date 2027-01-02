@@ -121,8 +121,15 @@ constexpr SDL_GameControllerButton BUTTON_Y = SDL_CONTROLLER_BUTTON_X;
 constexpr SDL_GameControllerButton BUTTON_TAP = SDL_CONTROLLER_BUTTON_MAX;
 
 #ifdef __SWITCH2__
-// What another console plays with GameShare (Config::MAIN_SWITCH_GAMESHARE_PLAYER)
-constexpr std::array<std::string_view, 3> GAMESHARE_PLAYERS = {"Player 2", "Player 1", "GBA"};
+// What other consoles play with GameShare (Config::MAIN_SWITCH_GAMESHARE_PLAYER)
+constexpr std::array<std::string_view, 4> GAMESHARE_PLAYERS = {"Player 2", "Player 1", "GBA",
+                                                               "GBA for everyone"};
+constexpr int GAMESHARE_EVERYONE_GBA = 3;
+int GetGameSharePlayer()
+{
+  return std::clamp(Config::Get(Config::MAIN_SWITCH_GAMESHARE_PLAYER), 0,
+                    static_cast<int>(GAMESHARE_PLAYERS.size()) - 1);
+}
 #endif
 
 // The game menu's large card, the tiles beside it, and the row below.
@@ -1617,8 +1624,8 @@ static constexpr SettingHelpEntry SETTING_HELP[] = {
      "Press Minus on a game to play it with another Nintendo Switch or Switch 2 console. Chooses "
      "what the other console plays: player 2 (GameCube controller 2 or Wii Remote 2), player 1 "
      "while this console's controllers move to the next players, or, in GameCube games, a Game Boy "
-     "Advance on port 2 whose screen it shows. The quick menu of either console can change it "
-     "during play."},
+     "Advance on port 2 whose screen it shows. With GBA for everyone, up to three consoles join "
+     "and every console plays a GBA, this one too. The quick menu can change it during play."},
 #endif
     {"Touchscreen tap presses A", "Pointer input",
      "Lifting your finger from the touchscreen presses the Wii Remote A button where you "
@@ -11517,9 +11524,8 @@ void Launcher::ControllerSettings(bool per_game, Game* game)
 #ifdef __SWITCH2__
         if (!per_game)
         {
-          rows.push_back({"GameShare player",
-                          std::string(GAMESHARE_PLAYERS[std::clamp(
-                              Config::Get(Config::MAIN_SWITCH_GAMESHARE_PLAYER), 0, 2)])});
+          rows.push_back(
+              {"GameShare player", std::string(GAMESHARE_PLAYERS[GetGameSharePlayer()])});
         }
 #endif
         return rows;
@@ -11663,9 +11669,8 @@ void Launcher::ControllerSettings(bool per_game, Game* game)
 #ifdef __SWITCH2__
         else if (index == 10 && !per_game)
         {
-          const int player = SelectChoice(
-              "GameShare player", GAMESHARE_PLAYERS,
-              std::clamp(Config::Get(Config::MAIN_SWITCH_GAMESHARE_PLAYER), 0, 2), delta);
+          const int player =
+              SelectChoice("GameShare player", GAMESHARE_PLAYERS, GetGameSharePlayer(), delta);
           if (player >= 0)
           {
             Config::SetBase(Config::MAIN_SWITCH_GAMESHARE_PLAYER, player);
@@ -16546,13 +16551,17 @@ std::optional<LaunchRequest> Launcher::Run()
 #ifdef __SWITCH2__
       else if (button == SDL_CONTROLLER_BUTTON_BACK && !m_settings_focused && count)
       {
-        // Minus: the game with another Nintendo Switch or Switch 2 console as one of its players
+        // Minus: the game with other Nintendo Switch or Switch 2 consoles as some of its players
+        const bool several = GetGameSharePlayer() == GAMESHARE_EVERYONE_GBA &&
+                             !VisibleGame(selection)->platform.starts_with("Wii");
         if (Confirm("GameShare",
                     std::array<std::string, 4>{
                         VisibleGame(selection)->title,
                         std::string(m_localization.Translate(
-                            "Play this game with another Nintendo Switch or Nintendo Switch 2 "
-                            "console?")),
+                            several ? "Play this game with up to three other Nintendo Switch or "
+                                      "Nintendo Switch 2 consoles?" :
+                                      "Play this game with another Nintendo Switch or Nintendo "
+                                      "Switch 2 console?")),
                         std::string{},
                         std::string(m_localization.Translate(
                             "kaiHEN must be running in a game that supports GameShare."))}))

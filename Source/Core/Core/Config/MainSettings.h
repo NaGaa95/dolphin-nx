@@ -123,8 +123,8 @@ extern const Info<bool> MAIN_SWITCH_TOUCHSCREEN_CLICK;
 #ifdef __SWITCH2__
 // The Joy-Con mouse aims the Wii pointer (it takes precedence over the touchscreen pointer).
 extern const Info<bool> MAIN_SWITCH_JOYCON_MOUSE_POINTER;
-// The player another console plays with GameShare: 0 player 2, 1 player 1, 2 a GBA on GameCube
-// port 2 (DolphinSwitch/GameShare.h)
+// What other consoles play with GameShare: 0 player 2, 1 player 1, 2 a GBA on GameCube port 2, 3 a
+// GBA on every console (DolphinSwitch/GameShare.h)
 extern const Info<int> MAIN_SWITCH_GAMESHARE_PLAYER;
 #endif
 enum class GBAScreens

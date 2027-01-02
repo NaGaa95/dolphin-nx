@@ -85,9 +85,9 @@ void ToggleFrameGenerationForSession();
 void ToggleFPSForSession();
 void ToggleVBISkipForSession();
 #ifdef __SWITCH2__
-// GameShare's session and the player the guest plays ("Player 2", "Player 1" or "GBA"), announcing
-// a change made from the menu
-void SetGameShare(bool active, std::string player, bool announce);
+// GameShare's session and what the guests play ("Player 2", "Player 1", "GBA" or "GBA for
+// everyone"); status: announces a change made from the menu
+void SetGameShare(bool active, std::string player = {}, std::string status = {});
 #endif
 void SetControllerModeResult(int player, ControllerMode mode, bool success);
 

@@ -79,10 +79,10 @@ public:
   bool BindBackbuffer(const ClearColor& clear_color = {}) override;
   void PresentBackbuffer() override;
 #ifdef __SWITCH2__
-  bool SupportsGuestScreen() const override { return true; }
-  bool OpenGuestScreen(void* window) override;
-  void CloseGuestScreen() override;
-  void CopyToGuestScreen(const AbstractTexture* source) override;
+  bool SupportsGuestScreens() const override { return true; }
+  bool OpenGuestScreen(int guest, void* window) override;
+  void CloseGuestScreens() override;
+  void CopyToGuestScreen(int guest, const AbstractTexture* source) override;
 #endif
   void SetFullscreen(bool enable_fullscreen) override;
   bool IsFullscreen() const override;
@@ -104,7 +104,7 @@ private:
 
   std::unique_ptr<SwapChain> m_swap_chain;
 #ifdef __SWITCH2__
-  // GameShare's guest screen: CopyToGuestScreen scales into one of its images (when one is free),
+  // A GameShare guest's screen: CopyToGuestScreen scales into one of its images (when one is free),
   // presented with the frame's submission
   struct GuestScreen
   {
@@ -116,7 +116,8 @@ private:
     std::array<VkSemaphore, 8> acquired = {};
     u32 next_acquired = 0;
   };
-  GuestScreen m_guest;
+  void CloseGuestScreen(GuestScreen& screen);
+  std::array<GuestScreen, MAX_GUEST_SCREENS> m_guests;
 #endif
   float m_backbuffer_scale;
 

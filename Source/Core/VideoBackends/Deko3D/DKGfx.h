@@ -90,10 +90,10 @@ public:
   bool BindBackbuffer(const ClearColor& clear_color = {}) override;
   void PresentBackbuffer() override;
 #ifdef __SWITCH2__
-  bool SupportsGuestScreen() const override { return true; }
-  bool OpenGuestScreen(void* window) override;
-  void CloseGuestScreen() override;
-  void CopyToGuestScreen(const AbstractTexture* source) override;
+  bool SupportsGuestScreens() const override { return true; }
+  bool OpenGuestScreen(int guest, void* window) override;
+  void CloseGuestScreens() override;
+  void CopyToGuestScreen(int guest, const AbstractTexture* source) override;
 #endif
 
   SurfaceInfo GetSurfaceInfo() const override;
@@ -109,10 +109,14 @@ private:
 
   int m_current_slot = -1;
 #ifdef __SWITCH2__
-  // GameShare's guest screen: CopyToGuestScreen blits into its acquired image, presented after the
-  // frame's present
-  std::unique_ptr<DKSwapChain> m_guest_swap_chain;
-  int m_guest_slot = -1;
+  // A GameShare guest's screen: CopyToGuestScreen blits into its acquired image, presented after
+  // the frame's present
+  struct GuestScreen
+  {
+    std::unique_ptr<DKSwapChain> swap_chain;
+    int slot = -1;
+  };
+  std::array<GuestScreen, MAX_GUEST_SCREENS> m_guests;
 #endif
 };
 }

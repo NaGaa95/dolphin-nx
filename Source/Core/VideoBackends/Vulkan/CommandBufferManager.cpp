@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 
 #include "Common/Assert.h"
 #include "Common/MsgHandler.h"
@@ -430,13 +431,14 @@ void CommandBufferManager::SubmitCommandBuffer(u32 command_buffer_index,
   }
 
 #ifdef __SWITCH2__
-  // GameShare's guest screen: its copy waits for its image, and its present for the copy
-  const bool extra_present =
-      present_swap_chain != VK_NULL_HANDLE && resources.extra_swap_chain != VK_NULL_HANDLE;
-  std::array<VkSemaphore, 2> wait_semaphores;
-  std::array<VkPipelineStageFlags, 2> wait_stages;
-  std::array<VkSemaphore, 2> signal_semaphores;
-  if (extra_present)
+  // GameShare's guest screens: each copy waits for its image, and its present for the copy
+  const std::span<const ExtraPresent> extra_presents{
+      resources.extra_presents.data(),
+      present_swap_chain != VK_NULL_HANDLE ? resources.extra_present_count : 0};
+  std::array<VkSemaphore, MAX_EXTRA_PRESENTS + 1> wait_semaphores;
+  std::array<VkPipelineStageFlags, MAX_EXTRA_PRESENTS + 1> wait_stages;
+  std::array<VkSemaphore, MAX_EXTRA_PRESENTS + 1> signal_semaphores;
+  if (!extra_presents.empty())
   {
     u32 waits = 0;
     if (resources.semaphore_used)
@@ -444,13 +446,18 @@ void CommandBufferManager::SubmitCommandBuffer(u32 command_buffer_index,
       wait_semaphores[waits] = resources.semaphore;
       wait_stages[waits++] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     }
-    wait_semaphores[waits] = resources.extra_acquired;
-    wait_stages[waits++] = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    u32 signals = 0;
+    signal_semaphores[signals++] = m_present_semaphores[present_image_index];
+    for (const ExtraPresent& extra : extra_presents)
+    {
+      wait_semaphores[waits] = extra.acquired;
+      wait_stages[waits++] = VK_PIPELINE_STAGE_TRANSFER_BIT;
+      signal_semaphores[signals++] = extra.rendered;
+    }
     submit_info.waitSemaphoreCount = waits;
     submit_info.pWaitSemaphores = wait_semaphores.data();
     submit_info.pWaitDstStageMask = wait_stages.data();
-    signal_semaphores = {m_present_semaphores[present_image_index], resources.extra_rendered};
-    submit_info.signalSemaphoreCount = 2;
+    submit_info.signalSemaphoreCount = signals;
     submit_info.pSignalSemaphores = signal_semaphores.data();
   }
 #endif
@@ -465,15 +472,15 @@ void CommandBufferManager::SubmitCommandBuffer(u32 command_buffer_index,
   }
 
 #ifdef __SWITCH2__
-  if (extra_present)
+  for (const ExtraPresent& extra : extra_presents)
   {
     const VkPresentInfoKHR extra_info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
                                          nullptr,
                                          1,
-                                         &resources.extra_rendered,
+                                         &extra.rendered,
                                          1,
-                                         &resources.extra_swap_chain,
-                                         &resources.extra_image_index,
+                                         &extra.swap_chain,
+                                         &extra.image_index,
                                          nullptr};
     vkQueuePresentKHR(g_vulkan_context->GetPresentQueue(), &extra_info);
   }
@@ -553,7 +560,7 @@ void CommandBufferManager::BeginCommandBuffer()
   resources.init_command_buffer_used = false;
   resources.semaphore_used = false;
 #ifdef __SWITCH2__
-  resources.extra_swap_chain = VK_NULL_HANDLE;
+  resources.extra_present_count = 0;
 #endif
   resources.fence_counter = m_next_fence_counter++;
   resources.frame_index = m_current_frame;

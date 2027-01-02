@@ -46,7 +46,7 @@ struct Slot
 };
 
 std::array<Slot, SLOT_COUNT> s_slots;
-std::atomic_int s_guest_port{-1};
+std::atomic<u32> s_guest_ports{0};
 
 class Host final : public GBAHostInterface
 {
@@ -198,7 +198,7 @@ void Draw()
   for (size_t port = 0; port < SLOT_COUNT; ++port)
   {
     AbstractTexture* texture = textures[port];
-    if (!texture || static_cast<int>(port) == s_guest_port.load(std::memory_order_relaxed))
+    if (!texture || ((s_guest_ports.load(std::memory_order_relaxed) >> port) & 1))
       continue;
 
     const float width = texture->GetWidth() * scale;
@@ -227,9 +227,9 @@ void ReleaseTextures()
     slot.texture.reset();
 }
 
-void SetGuestPort(int port)
+void SetGuestPorts(u32 ports)
 {
-  s_guest_port.store(port, std::memory_order_relaxed);
+  s_guest_ports.store(ports, std::memory_order_relaxed);
 }
 
 const AbstractTexture* GetTexture(int port)

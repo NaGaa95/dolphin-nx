@@ -44,7 +44,7 @@ VKGfx::VKGfx(std::unique_ptr<SwapChain> swap_chain, float backbuffer_scale)
 VKGfx::~VKGfx()
 {
 #ifdef __SWITCH2__
-  CloseGuestScreen();
+  CloseGuestScreens();
 #endif
 }
 
@@ -341,14 +341,15 @@ void VKGfx::PresentBackbuffer()
 }
 
 #ifdef __SWITCH2__
-bool VKGfx::OpenGuestScreen(void* window)
+bool VKGfx::OpenGuestScreen(int guest, void* window)
 {
-  CloseGuestScreen();
+  GuestScreen& screen = m_guests[guest];
+  CloseGuestScreen(screen);
   const VkDevice device = g_vulkan_context->GetDevice();
   const VkPhysicalDevice physical_device = g_vulkan_context->GetPhysicalDevice();
   const WindowSystemInfo wsi{WindowSystemType::Switch, nullptr, window, window};
-  m_guest.surface = SwapChain::CreateVulkanSurface(g_vulkan_context->GetVulkanInstance(), wsi);
-  if (m_guest.surface == VK_NULL_HANDLE)
+  screen.surface = SwapChain::CreateVulkanSurface(g_vulkan_context->GetVulkanInstance(), wsi);
+  if (screen.surface == VK_NULL_HANDLE)
     return false;
 
   VkBool32 present_supported = VK_FALSE;
@@ -356,21 +357,21 @@ bool VKGfx::OpenGuestScreen(void* window)
   u32 format_count = 0;
   if (vkGetPhysicalDeviceSurfaceSupportKHR(physical_device,
                                            g_vulkan_context->GetPresentQueueFamilyIndex(),
-                                           m_guest.surface, &present_supported) != VK_SUCCESS ||
+                                           screen.surface, &present_supported) != VK_SUCCESS ||
       !present_supported ||
-      vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, m_guest.surface, &caps) !=
+      vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, screen.surface, &caps) !=
           VK_SUCCESS ||
       !(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
-      vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, m_guest.surface, &format_count,
+      vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, screen.surface, &format_count,
                                            nullptr) != VK_SUCCESS ||
       format_count == 0)
   {
-    ERROR_LOG_FMT(VIDEO, "Vulkan: the GameShare guest's window cannot be presented to");
-    CloseGuestScreen();
+    ERROR_LOG_FMT(VIDEO, "Vulkan: GameShare guest {}'s window cannot be presented to", guest + 1);
+    CloseGuestScreen(screen);
     return false;
   }
   std::vector<VkSurfaceFormatKHR> formats(format_count);
-  vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, m_guest.surface, &format_count,
+  vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, screen.surface, &format_count,
                                        formats.data());
   VkSurfaceFormatKHR format = formats[0];
   for (const VkSurfaceFormatKHR& candidate : formats)
@@ -382,19 +383,19 @@ bool VKGfx::OpenGuestScreen(void* window)
       break;
     }
   }
-  m_guest.extent = caps.currentExtent;
-  if (m_guest.extent.width == UINT32_MAX || m_guest.extent.width == 0)
-    m_guest.extent = {1280, 720};
+  screen.extent = caps.currentExtent;
+  if (screen.extent.width == UINT32_MAX || screen.extent.width == 0)
+    screen.extent = {1280, 720};
   u32 image_count = std::max(caps.minImageCount, 3u);
   if (caps.maxImageCount)
     image_count = std::min(image_count, caps.maxImageCount);
 
   VkSwapchainCreateInfoKHR info = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-  info.surface = m_guest.surface;
+  info.surface = screen.surface;
   info.minImageCount = image_count;
   info.imageFormat = format.format;
   info.imageColorSpace = format.colorSpace;
-  info.imageExtent = m_guest.extent;
+  info.imageExtent = screen.extent;
   info.imageArrayLayers = 1;
   info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
   info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -402,62 +403,69 @@ bool VKGfx::OpenGuestScreen(void* window)
   info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
   info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
   info.clipped = VK_TRUE;
-  const VkResult res = vkCreateSwapchainKHR(device, &info, nullptr, &m_guest.swapchain);
+  const VkResult res = vkCreateSwapchainKHR(device, &info, nullptr, &screen.swapchain);
   if (res != VK_SUCCESS)
   {
     LOG_VULKAN_ERROR(res, "vkCreateSwapchainKHR (GameShare guest) failed: ");
-    m_guest.swapchain = VK_NULL_HANDLE;
-    CloseGuestScreen();
+    screen.swapchain = VK_NULL_HANDLE;
+    CloseGuestScreen(screen);
     return false;
   }
   u32 count = 0;
-  vkGetSwapchainImagesKHR(device, m_guest.swapchain, &count, nullptr);
-  m_guest.images.resize(count);
-  vkGetSwapchainImagesKHR(device, m_guest.swapchain, &count, m_guest.images.data());
+  vkGetSwapchainImagesKHR(device, screen.swapchain, &count, nullptr);
+  screen.images.resize(count);
+  vkGetSwapchainImagesKHR(device, screen.swapchain, &count, screen.images.data());
   const VkSemaphoreCreateInfo semaphore_info = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-  m_guest.rendered.assign(count, VK_NULL_HANDLE);
+  screen.rendered.assign(count, VK_NULL_HANDLE);
   bool created = true;
-  for (VkSemaphore& semaphore : m_guest.rendered)
+  for (VkSemaphore& semaphore : screen.rendered)
     created = created && vkCreateSemaphore(device, &semaphore_info, nullptr, &semaphore) == VK_SUCCESS;
-  for (VkSemaphore& semaphore : m_guest.acquired)
+  for (VkSemaphore& semaphore : screen.acquired)
     created = created && vkCreateSemaphore(device, &semaphore_info, nullptr, &semaphore) == VK_SUCCESS;
   if (!created)
   {
-    CloseGuestScreen();
+    CloseGuestScreen(screen);
     return false;
   }
-  INFO_LOG_FMT(VIDEO, "Vulkan: GameShare guest screen {}x{}, {} images", m_guest.extent.width,
-               m_guest.extent.height, count);
+  INFO_LOG_FMT(VIDEO, "Vulkan: GameShare guest {}'s screen {}x{}, {} images", guest + 1,
+               screen.extent.width, screen.extent.height, count);
   return true;
 }
 
-void VKGfx::CloseGuestScreen()
+void VKGfx::CloseGuestScreens()
 {
-  if (m_guest.surface == VK_NULL_HANDLE)
+  for (GuestScreen& screen : m_guests)
+    CloseGuestScreen(screen);
+}
+
+void VKGfx::CloseGuestScreen(GuestScreen& screen)
+{
+  if (screen.surface == VK_NULL_HANDLE)
     return;
   if (g_command_buffer_mgr)
     g_command_buffer_mgr->WaitForWorkerThreadIdle();
   const VkDevice device = g_vulkan_context->GetDevice();
   vkDeviceWaitIdle(device);
-  for (VkSemaphore semaphore : m_guest.rendered)
+  for (VkSemaphore semaphore : screen.rendered)
   {
     if (semaphore != VK_NULL_HANDLE)
       vkDestroySemaphore(device, semaphore, nullptr);
   }
-  for (VkSemaphore semaphore : m_guest.acquired)
+  for (VkSemaphore semaphore : screen.acquired)
   {
     if (semaphore != VK_NULL_HANDLE)
       vkDestroySemaphore(device, semaphore, nullptr);
   }
-  if (m_guest.swapchain != VK_NULL_HANDLE)
-    vkDestroySwapchainKHR(device, m_guest.swapchain, nullptr);
-  vkDestroySurfaceKHR(g_vulkan_context->GetVulkanInstance(), m_guest.surface, nullptr);
-  m_guest = {};
+  if (screen.swapchain != VK_NULL_HANDLE)
+    vkDestroySwapchainKHR(device, screen.swapchain, nullptr);
+  vkDestroySurfaceKHR(g_vulkan_context->GetVulkanInstance(), screen.surface, nullptr);
+  screen = {};
 }
 
-void VKGfx::CopyToGuestScreen(const AbstractTexture* source)
+void VKGfx::CopyToGuestScreen(int guest, const AbstractTexture* source)
 {
-  if (m_guest.swapchain == VK_NULL_HANDLE)
+  GuestScreen& screen = m_guests[guest];
+  if (screen.swapchain == VK_NULL_HANDLE)
     return;
   VKTexture* const texture =
       source ? static_cast<VKTexture*>(const_cast<AbstractTexture*>(source)) :
@@ -468,18 +476,18 @@ void VKGfx::CopyToGuestScreen(const AbstractTexture* source)
     return;
   StateTracker::GetInstance()->EndRenderPass();
   // No image free (the guest's display shows them slower): this frame is not copied
-  const VkSemaphore acquired = m_guest.acquired[m_guest.next_acquired];
+  const VkSemaphore acquired = screen.acquired[screen.next_acquired];
   u32 index = 0;
-  const VkResult res = vkAcquireNextImageKHR(g_vulkan_context->GetDevice(), m_guest.swapchain, 0,
+  const VkResult res = vkAcquireNextImageKHR(g_vulkan_context->GetDevice(), screen.swapchain, 0,
                                              acquired, VK_NULL_HANDLE, &index);
-  if ((res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) || index >= m_guest.images.size())
+  if ((res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) || index >= screen.images.size())
     return;
-  m_guest.next_acquired = (m_guest.next_acquired + 1) % m_guest.acquired.size();
+  screen.next_acquired = (screen.next_acquired + 1) % screen.acquired.size();
 
   const VkCommandBuffer command_buffer = g_command_buffer_mgr->GetCurrentCommandBuffer();
   const VkImageLayout source_layout = texture->GetLayout();
   texture->TransitionToLayout(command_buffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-  const VkImage guest = m_guest.images[index];
+  const VkImage image = screen.images[index];
   const VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
   VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                                   nullptr,
@@ -489,7 +497,7 @@ void VKGfx::CopyToGuestScreen(const AbstractTexture* source)
                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                   VK_QUEUE_FAMILY_IGNORED,
                                   VK_QUEUE_FAMILY_IGNORED,
-                                  guest,
+                                  image,
                                   range};
   vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
@@ -497,8 +505,8 @@ void VKGfx::CopyToGuestScreen(const AbstractTexture* source)
   // Letterboxed to the source's shape
   const s32 source_width = static_cast<s32>(texture->GetWidth());
   const s32 source_height = static_cast<s32>(texture->GetHeight());
-  const s32 guest_width = static_cast<s32>(m_guest.extent.width);
-  const s32 guest_height = static_cast<s32>(m_guest.extent.height);
+  const s32 guest_width = static_cast<s32>(screen.extent.width);
+  const s32 guest_height = static_cast<s32>(screen.extent.height);
   s32 width = guest_width;
   s32 height = static_cast<s32>(static_cast<s64>(guest_width) * source_height / source_width);
   if (height > guest_height)
@@ -511,7 +519,7 @@ void VKGfx::CopyToGuestScreen(const AbstractTexture* source)
   if (width != guest_width || height != guest_height)
   {
     const VkClearColorValue black = {{0.0f, 0.0f, 0.0f, 1.0f}};
-    vkCmdClearColorImage(command_buffer, guest, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1,
+    vkCmdClearColorImage(command_buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1,
                          &range);
   }
   VkImageBlit blit = {};
@@ -520,7 +528,7 @@ void VKGfx::CopyToGuestScreen(const AbstractTexture* source)
   blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   blit.dstOffsets[0] = {x, y, 0};
   blit.dstOffsets[1] = {x + width, y + height, 1};
-  vkCmdBlitImage(command_buffer, texture->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, guest,
+  vkCmdBlitImage(command_buffer, texture->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
                  source ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
   barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -537,8 +545,7 @@ void VKGfx::CopyToGuestScreen(const AbstractTexture* source)
                                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL :
                                                     source_layout);
   }
-  g_command_buffer_mgr->SetExtraPresent(m_guest.swapchain, index, acquired,
-                                        m_guest.rendered[index]);
+  g_command_buffer_mgr->AddExtraPresent(screen.swapchain, index, acquired, screen.rendered[index]);
 }
 #endif
 

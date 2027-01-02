@@ -16,23 +16,27 @@
 #define NX2_GAMESHARE_TIMEOUT MAKERESULT(Module_Libnx, LibnxError_Timeout)
 
 static atomic_bool s_requested, s_swapRoles, s_active, s_separate;
+static atomic_uint s_guests; // connected, one bit per guest
 
 // The host session and every stpl call that uses it
 static Mutex s_hostMutex;
 static GameShareHost s_host;
 static bool s_hostOpen = false;
-static NWindow s_guestWindow;
-static bool s_guestWindowOpen = false;
+static NWindow s_guestWindows[NX2_GAMESHARE_MAX_GUESTS];
+static int s_guestWindowCount = 0;
 static bool s_accountReady = false;
 
-// The guest's input
+// The guests' input
+typedef struct {
+	Nx2GameShareInput last;
+	bool have;
+	u64 buttons;
+	HidNpadIdType pad_id;
+	u32 pad_style;
+	int sensor_probe;
+} Nx2GameShareGuest;
 static Mutex s_inputMutex;
-static Nx2GameShareInput s_lastInput;
-static bool s_haveInput = false;
-static u64 s_lastButtons = 0;
-static HidNpadIdType s_guestPadId = HidNpadIdType_No1;
-static u32 s_guestPadStyle = 0;
-static int s_sensorProbe = 0;
+static Nx2GameShareGuest s_guestInputs[NX2_GAMESHARE_MAX_GUESTS];
 
 static void nx2GameShareFail(char* error, size_t error_size, const char* what, Result rc)
 {
@@ -71,7 +75,7 @@ static bool nx2GameShareHostUser(AccountUid* uid)
 	return false;
 }
 
-// The renderer's screen on the guest's window
+// The renderer's screens on the guests' windows
 static Nx2GameShareScreen s_screen;
 static bool s_screenOpen = false;
 
@@ -83,12 +87,11 @@ void nx2GameShareCloseScreen(void)
 	s_screenOpen = false;
 }
 
-static void nx2GameShareCloseWindow(void)
+static void nx2GameShareCloseWindows(void)
 {
 	nx2GameShareCloseScreen();
-	if (s_guestWindowOpen)
-		nwindowClose(&s_guestWindow);
-	s_guestWindowOpen = false;
+	while (s_guestWindowCount > 0)
+		nwindowClose(&s_guestWindows[--s_guestWindowCount]);
 }
 
 static void nx2GameShareCloseHost(void)
@@ -115,19 +118,46 @@ bool nx2GameShareSwapRoles(void) { return atomic_load(&s_swapRoles); }
 void nx2GameShareSetSwapRoles(bool swap_roles) { atomic_store(&s_swapRoles, swap_roles); }
 bool nx2GameShareActive(void) { return atomic_load(&s_active); }
 bool nx2GameShareSeparateActive(void) { return atomic_load(&s_active) && atomic_load(&s_separate); }
-void* nx2GameShareGuestWindow(void) { return nx2GameShareSeparateActive() ? &s_guestWindow : NULL; }
 
-bool nx2GameShareGuestConnected(void)
+static bool nx2GameShareIsGuest(int guest) { return guest >= 0 && guest < NX2_GAMESHARE_MAX_GUESTS; }
+
+void* nx2GameShareGuestWindow(int guest)
 {
-	if (!nx2GameShareActive())
-		return false;
-	mutexLock(&s_hostMutex);
-	const bool connected = (gameshareHostGetGuests(&s_host) & 1) != 0;
-	mutexUnlock(&s_hostMutex);
-	return connected;
+	return nx2GameShareSeparateActive() && guest >= 0 && guest < s_guestWindowCount ? &s_guestWindows[guest] : NULL;
 }
 
-Nx2GameShareResult nx2GameShareBegin(const Nx2GameShareScreen* screen, char* error, size_t error_size)
+bool nx2GameShareGuestConnected(int guest)
+{
+	return nx2GameShareActive() && nx2GameShareIsGuest(guest) && ((atomic_load(&s_guests) >> guest) & 1) != 0;
+}
+
+// The window of each guest's display, and the renderer's screen on it
+static bool nx2GameShareOpenWindows(int guests, const Nx2GameShareScreen* screen, char* error, size_t error_size)
+{
+	s_screen = *screen;
+	for (int guest = 0; guest < guests; guest++)
+	{
+		char display[16];
+		snprintf(display, sizeof(display), "player%d", guest + 1);
+		const Result rc = nwindowCreateForDisplay(&s_guestWindows[guest], display);
+		if (R_FAILED(rc))
+		{
+			nx2GameShareFail(error, error_size, "opening a guest's display", rc);
+			return false;
+		}
+		s_guestWindowCount = guest + 1;
+		s_screenOpen = true;
+		if (!s_screen.open(guest, &s_guestWindows[guest], NX2_GAMESHARE_GUEST_WIDTH, NX2_GAMESHARE_GUEST_HEIGHT,
+						   s_screen.user))
+		{
+			nx2GameShareError(error, error_size, "the renderer could not present to a guest's display");
+			return false;
+		}
+	}
+	return true;
+}
+
+Nx2GameShareResult nx2GameShareBegin(int max_guests, const Nx2GameShareScreen* screen, char* error, size_t error_size)
 {
 	nx2GameShareError(error, error_size, "");
 	if (s_hostOpen)
@@ -138,32 +168,23 @@ Nx2GameShareResult nx2GameShareBegin(const Nx2GameShareScreen* screen, char* err
 		nx2GameShareError(error, error_size, "no user account can host the session");
 		return Nx2GameShare_Failed;
 	}
-	// The guest's display needs its window, and the renderer its screen there, before matchmaking, which then starts
+	if (max_guests < 1)
+		max_guests = 1;
+	else if (max_guests > NX2_GAMESHARE_MAX_GUESTS)
+		max_guests = NX2_GAMESHARE_MAX_GUESTS;
+	// A guest's display needs its window, and the renderer its screen there, before matchmaking, which then starts
 	// a session with separate views (the session's work memory can leave too little room for the renderer after it).
-	// libounce sizes the window 1280x720.
+	// libounce sizes the windows 1280x720.
 	const bool separate_screen = screen && screen->open;
-	if (separate_screen)
+	if (separate_screen && !nx2GameShareOpenWindows(max_guests, screen, error, error_size))
 	{
-		const Result rc = nwindowCreateForDisplay(&s_guestWindow, "player1");
-		if (R_FAILED(rc))
-		{
-			nx2GameShareFail(error, error_size, "opening the guest's display", rc);
-			return Nx2GameShare_Failed;
-		}
-		s_guestWindowOpen = true;
-		s_screen = *screen;
-		if (!s_screen.open(&s_guestWindow, NX2_GAMESHARE_GUEST_WIDTH, NX2_GAMESHARE_GUEST_HEIGHT, s_screen.user))
-		{
-			nx2GameShareError(error, error_size, "the renderer could not present to the guest's display");
-			nx2GameShareCloseWindow();
-			return Nx2GameShare_Failed;
-		}
-		s_screenOpen = true;
+		nx2GameShareCloseWindows();
+		return Nx2GameShare_Failed;
 	}
 	atomic_store(&s_separate, separate_screen);
 
 	GameShareHostConfig config;
-	gameshareHostConfigDefault(&config, 1);
+	gameshareHostConfigDefault(&config, max_guests);
 	config.mode = separate_screen ? StplStreamingMode_SeparateViews : StplStreamingMode_Mirror;
 	config.touch_width = NX2_GAMESHARE_GUEST_WIDTH;
 	config.touch_height = NX2_GAMESHARE_GUEST_HEIGHT;
@@ -184,17 +205,18 @@ Nx2GameShareResult nx2GameShareBegin(const Nx2GameShareScreen* screen, char* err
 	if (rc == GAMESHARE_RESULT_MATCHMAKING_CANCELLED || rc == NX2_GAMESHARE_BAD_EXIT || rc == NX2_GAMESHARE_BAD_REPLY)
 	{
 		nx2GameShareCloseHost();
-		nx2GameShareCloseWindow();
+		nx2GameShareCloseWindows();
 		return Nx2GameShare_Cancelled;
 	}
 	if (R_FAILED(rc))
 	{
 		nx2GameShareFail(error, error_size, "starting the session", rc);
 		nx2GameShareCloseHost();
-		nx2GameShareCloseWindow();
+		nx2GameShareCloseWindows();
 		return Nx2GameShare_Failed;
 	}
 	atomic_store(&s_active, true);
+	nx2GameShareUpdate();
 	return Nx2GameShare_Started;
 }
 
@@ -203,59 +225,65 @@ void nx2GameShareUpdate(void)
 	if (!nx2GameShareActive())
 		return;
 	mutexLock(&s_hostMutex);
-	const bool left = R_SUCCEEDED(gameshareHostUpdate(&s_host)) && gameshareHostGetGuestsLeft(&s_host);
+	const u32 left = R_SUCCEEDED(gameshareHostUpdate(&s_host)) ? gameshareHostGetGuestsLeft(&s_host) : 0;
+	atomic_store(&s_guests, gameshareHostGetGuests(&s_host));
 	mutexUnlock(&s_hostMutex);
-	if (left)
+	if (!left)
+		return;
+	mutexLock(&s_inputMutex);
+	for (int guest = 0; guest < NX2_GAMESHARE_MAX_GUESTS; guest++)
 	{
-		mutexLock(&s_inputMutex);
-		s_haveInput = false;
-		s_lastButtons = 0;
-		mutexUnlock(&s_inputMutex);
+		if ((left >> guest) & 1)
+		{
+			s_guestInputs[guest].have = false;
+			s_guestInputs[guest].buttons = 0;
+		}
 	}
+	mutexUnlock(&s_inputMutex);
 }
 
 void nx2GameShareEnd(void)
 {
 	atomic_store(&s_active, false);
+	atomic_store(&s_guests, 0);
 	mutexLock(&s_inputMutex);
-	s_haveInput = false;
-	s_lastButtons = 0;
-	s_guestPadStyle = 0;
+	memset(s_guestInputs, 0, sizeof(s_guestInputs));
 	mutexUnlock(&s_inputMutex);
 	nx2GameShareCloseHost();
-	nx2GameShareCloseWindow();
+	nx2GameShareCloseWindows();
 }
 
-void nx2GameShareWriteGuestAudio(const int16_t* frames, uint32_t frame_count)
+void nx2GameShareWriteGuestAudio(int guest, const int16_t* frames, uint32_t frame_count)
 {
-	if (!nx2GameShareSeparateActive() || !frame_count)
+	if (!nx2GameShareSeparateActive() || !nx2GameShareGuestConnected(guest) || !frame_count)
 		return;
 	mutexLock(&s_hostMutex);
 	u32 free_frames = 0;
-	// (no guest to hear it, or its queue is full: this block is dropped)
-	if ((gameshareHostGetGuests(&s_host) & 1) && R_SUCCEEDED(stplGetGuestAudioFreeFrames(0, &free_frames)) &&
-		free_frames)
+	// (its queue is full, or the session has just ended: this block is dropped)
+	if (s_hostOpen && R_SUCCEEDED(stplGetGuestAudioFreeFrames((u8)guest, &free_frames)) && free_frames)
 	{
 		u32 written = 0;
-		stplWriteGuestAudio(0, frames, frame_count < free_frames ? frame_count : free_frames, &written);
+		stplWriteGuestAudio((u8)guest, frames, frame_count < free_frames ? frame_count : free_frames, &written);
 	}
 	mutexUnlock(&s_hostMutex);
 }
 
-void nx2GameShareWriteGuestAudioRate(const int16_t* frames, uint32_t frame_count, uint32_t sample_rate)
+void nx2GameShareWriteGuestAudioRate(int guest, const int16_t* frames, uint32_t frame_count, uint32_t sample_rate)
 {
 	if (sample_rate == 48000 || !sample_rate)
 	{
-		nx2GameShareWriteGuestAudio(frames, frame_count);
+		nx2GameShareWriteGuestAudio(guest, frames, frame_count);
 		return;
 	}
-	if (!nx2GameShareSeparateActive() || !frame_count)
+	if (!nx2GameShareSeparateActive() || !nx2GameShareIsGuest(guest) || !frame_count)
 		return;
 	// Linear interpolation, the position carried from block to block
 	static int16_t* converted = NULL;
 	static size_t capacity = 0;
-	static uint32_t position = 0; // 16.16 position in the input, relative to the previous block's last frame
-	static int16_t previous[2] = {0, 0};
+	static uint32_t positions[NX2_GAMESHARE_MAX_GUESTS]; // 16.16, relative to the previous block's last frame
+	static int16_t previous_frames[NX2_GAMESHARE_MAX_GUESTS][2];
+	uint32_t position = positions[guest];
+	int16_t* const previous = previous_frames[guest];
 	const uint32_t step = (uint32_t)(((uint64_t)sample_rate << 16) / 48000);
 	const size_t needed = (size_t)(((uint64_t)frame_count << 16) / step) + 2;
 	if (needed > capacity)
@@ -281,14 +309,14 @@ void nx2GameShareWriteGuestAudioRate(const int16_t* frames, uint32_t frame_count
 		out++;
 		position += step;
 	}
-	position -= frame_count << 16;
+	positions[guest] = position - (frame_count << 16);
 	previous[0] = frames[(frame_count - 1) * 2];
 	previous[1] = frames[(frame_count - 1) * 2 + 1];
-	nx2GameShareWriteGuestAudio(converted, (uint32_t)out);
+	nx2GameShareWriteGuestAudio(guest, converted, (uint32_t)out);
 }
 
 // The guest's controllers, merged; false when none is connected. Called with both locks held.
-static bool nx2GameShareReadPads(Nx2GameShareInput* input, bool* timed_out)
+static bool nx2GameShareReadPads(int guest, Nx2GameShareInput* input, bool* timed_out)
 {
 	static const HidNpadIdType ids[] = {HidNpadIdType_No1, HidNpadIdType_Handheld, HidNpadIdType_No2};
 	bool connected = false;
@@ -296,7 +324,7 @@ static bool nx2GameShareReadPads(Nx2GameShareInput* input, bool* timed_out)
 	{
 		StplGuestNpadState pad;
 		memset(&pad, 0, sizeof(pad));
-		const Result rc = stplGetGuestNpadState(0, ids[i], &pad);
+		const Result rc = stplGetGuestNpadState((u8)guest, ids[i], &pad);
 		if (rc == NX2_GAMESHARE_TIMEOUT)
 			*timed_out = true;
 		if (R_FAILED(rc) || !pad.style || !(pad.state.attributes & HidNpadAttribute_IsConnected))
@@ -304,8 +332,8 @@ static bool nx2GameShareReadPads(Nx2GameShareInput* input, bool* timed_out)
 		connected = true;
 		if (ids[i] == HidNpadIdType_Handheld)
 			input->handheld = true;
-		s_guestPadId = ids[i];
-		s_guestPadStyle = pad.style;
+		s_guestInputs[guest].pad_id = ids[i];
+		s_guestInputs[guest].pad_style = pad.style;
 		input->buttons |= pad.state.buttons;
 		const int32_t values[4] = {pad.state.analog_stick_l.x, pad.state.analog_stick_l.y, pad.state.analog_stick_r.x,
 								   pad.state.analog_stick_r.y};
@@ -316,52 +344,54 @@ static bool nx2GameShareReadPads(Nx2GameShareInput* input, bool* timed_out)
 	return connected;
 }
 
-uint64_t nx2GameShareGetGuestButtons(void)
+uint64_t nx2GameShareGetGuestButtons(int guest)
 {
-	if (!nx2GameShareActive())
+	if (!nx2GameShareActive() || !nx2GameShareIsGuest(guest))
 		return 0;
+	Nx2GameShareGuest* const state = &s_guestInputs[guest];
 	mutexLock(&s_inputMutex);
 	mutexLock(&s_hostMutex);
 	Nx2GameShareInput input;
 	memset(&input, 0, sizeof(input));
 	bool timed_out = false;
-	if (nx2GameShareReadPads(&input, &timed_out))
-		s_lastButtons = input.buttons;
+	if (nx2GameShareReadPads(guest, &input, &timed_out))
+		state->buttons = input.buttons;
 	else if (!timed_out)
-		s_lastButtons = 0;
-	const uint64_t buttons = s_lastButtons;
+		state->buttons = 0;
+	const uint64_t buttons = state->buttons;
 	mutexUnlock(&s_hostMutex);
 	mutexUnlock(&s_inputMutex);
 	return buttons;
 }
 
-bool nx2GameShareGetGuestInput(Nx2GameShareInput* out)
+bool nx2GameShareGetGuestInput(int guest, Nx2GameShareInput* out)
 {
-	if (!nx2GameShareActive())
+	if (!nx2GameShareActive() || !nx2GameShareIsGuest(guest))
 		return false;
+	Nx2GameShareGuest* const state = &s_guestInputs[guest];
 	mutexLock(&s_inputMutex);
 	mutexLock(&s_hostMutex);
 	Nx2GameShareInput input;
 	memset(&input, 0, sizeof(input));
 	bool timed_out = false;
-	const bool connected = nx2GameShareReadPads(&input, &timed_out);
+	const bool connected = nx2GameShareReadPads(guest, &input, &timed_out);
 	bool result;
 	if (timed_out && !connected)
 	{
 		// The service was writing a sample: keep the last one until the next read
-		*out = s_lastInput;
-		result = s_haveInput;
+		*out = state->last;
+		result = state->have;
 	}
 	else if (!connected)
 	{
-		s_haveInput = false;
+		state->have = false;
 		result = false;
 	}
 	else
 	{
 		HidTouchScreenState touch;
 		memset(&touch, 0, sizeof(touch));
-		if (R_SUCCEEDED(stplGetGuestTouchScreenState(0, &touch)) && touch.count > 0)
+		if (R_SUCCEEDED(stplGetGuestTouchScreenState((u8)guest, &touch)) && touch.count > 0)
 		{
 			input.touch_down = true;
 			input.touch_x = (int32_t)touch.touches[0].x;
@@ -381,25 +411,25 @@ bool nx2GameShareGetGuestInput(Nx2GameShareInput* out)
 		const int probe_count = (int)(sizeof(probes) / sizeof(probes[0]));
 		for (int attempt = 0; attempt < probe_count; attempt++)
 		{
-			const int index = (s_sensorProbe + attempt) % probe_count;
-			HidSixAxisSensorState state;
-			memset(&state, 0, sizeof(state));
-			if (R_FAILED(stplGetGuestSixAxisSensorState(0, probes[index].pad, probes[index].sensor, &state)) ||
-				!(state.attributes & HidSixAxisSensorAttribute_IsConnected) || state.sampling_number == 0)
+			const int index = (state->sensor_probe + attempt) % probe_count;
+			HidSixAxisSensorState sensor;
+			memset(&sensor, 0, sizeof(sensor));
+			if (R_FAILED(stplGetGuestSixAxisSensorState((u8)guest, probes[index].pad, probes[index].sensor, &sensor)) ||
+				!(sensor.attributes & HidSixAxisSensorAttribute_IsConnected) || sensor.sampling_number == 0)
 				continue;
-			s_sensorProbe = index;
+			state->sensor_probe = index;
 			input.has_motion = true;
-			input.motion_sampling = state.sampling_number;
-			input.gyro[0] = state.angular_velocity.x;
-			input.gyro[1] = state.angular_velocity.y;
-			input.gyro[2] = state.angular_velocity.z;
-			input.accel[0] = state.acceleration.x;
-			input.accel[1] = state.acceleration.y;
-			input.accel[2] = state.acceleration.z;
+			input.motion_sampling = sensor.sampling_number;
+			input.gyro[0] = sensor.angular_velocity.x;
+			input.gyro[1] = sensor.angular_velocity.y;
+			input.gyro[2] = sensor.angular_velocity.z;
+			input.accel[0] = sensor.acceleration.x;
+			input.accel[1] = sensor.acceleration.y;
+			input.accel[2] = sensor.acceleration.z;
 			break;
 		}
-		s_lastInput = input;
-		s_haveInput = true;
+		state->last = input;
+		state->have = true;
 		*out = input;
 		result = true;
 	}
@@ -408,13 +438,13 @@ bool nx2GameShareGetGuestInput(Nx2GameShareInput* out)
 	return result;
 }
 
-void nx2GameShareSetGuestRumble(float low, float high)
+void nx2GameShareSetGuestRumble(int guest, float low, float high)
 {
-	if (!nx2GameShareActive())
+	if (!nx2GameShareActive() || !nx2GameShareIsGuest(guest))
 		return;
 	mutexLock(&s_inputMutex);
-	const HidNpadIdType pad_id = s_guestPadId;
-	const u32 styles = s_guestPadStyle;
+	const HidNpadIdType pad_id = s_guestInputs[guest].pad_id;
+	const u32 styles = s_guestInputs[guest].pad_style;
 	mutexUnlock(&s_inputMutex);
 	if (!styles)
 		return;
@@ -425,7 +455,7 @@ void nx2GameShareSetGuestRumble(float low, float high)
 	StplVibrationDeviceHandle handles[2];
 	s32 count = 0;
 	mutexLock(&s_hostMutex);
-	if (R_SUCCEEDED(stplGetGuestVibrationDeviceHandles(handles, 2, &count, 0, pad_id, style)))
+	if (R_SUCCEEDED(stplGetGuestVibrationDeviceHandles(handles, 2, &count, (u8)guest, pad_id, style)))
 		for (s32 i = 0; i < count; i++)
 			stplSendGuestVibrationValue(handles[i], &value);
 	mutexUnlock(&s_hostMutex);

@@ -6,6 +6,8 @@
 
 #include <memory>
 
+#include "Common/CommonTypes.h"
+
 class AbstractTexture;
 class GBAHostInterface;
 
@@ -22,9 +24,9 @@ void Draw();
 
 void ReleaseTextures();
 
-// GameShare: the GBA on this port is on the guest's own screen, not drawn over this console's
-// picture (-1: none)
-void SetGuestPort(int port);
+// GameShare: the GBAs on these ports (one bit per port) are on the guests' own screens, not drawn
+// over this console's picture
+void SetGuestPorts(u32 ports);
 // The port's GBA screen as Draw last uploaded it (null while that GBA has shown nothing)
 const AbstractTexture* GetTexture(int port);
 }

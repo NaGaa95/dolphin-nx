@@ -12,11 +12,9 @@
 #include <vector>
 
 #include "AudioCommon/Mixer.h"
-#ifdef __SWITCH2__
-#include "Common/nx2_gameshare.h"
-#endif
 #include "Common/Logging/Log.h"
 #include "Common/Thread.h"
+#include "DolphinSwitch/GameShare.h"
 
 namespace DolphinSwitch::Audio
 {
@@ -316,15 +314,14 @@ void SwitchStream::AudioCallback(void* userdata, u8* stream, int length)
   const unsigned int frames = static_cast<unsigned int>(length / bytes_per_stereo_frame);
   s16* const samples = reinterpret_cast<s16*>(stream);
   self->GetMixer()->Mix(samples, frames);
-  if (const int volume = self->m_volume.load(std::memory_order_relaxed); volume != 100)
+  const int volume = self->m_volume.load(std::memory_order_relaxed);
+  if (volume != 100)
   {
     for (unsigned int i = 0; i < frames * 2; ++i)
       samples[i] = static_cast<s16>(samples[i] * volume / 100);
   }
-#ifdef __SWITCH2__
-  // GameShare's guest with a screen of its own hears the game too
-  nx2GameShareWriteGuestAudio(samples, frames);
-#endif
+  // GameShare's guests with screens of their own hear the game too
+  GameShare::MixAudio(*self->GetMixer(), samples, frames, volume);
 }
 }  // namespace DolphinSwitch::Audio
 

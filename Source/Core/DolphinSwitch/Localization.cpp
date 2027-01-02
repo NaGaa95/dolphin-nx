@@ -189,6 +189,16 @@ constexpr std::array LAUNCHER_TRANSLATIONS = {
         "Jogar este jogo com outra consola Nintendo Switch ou Nintendo Switch 2?",
         "与另一台 Nintendo Switch 或 Nintendo Switch 2 主机一起玩这款游戏？",
         "與另一台 Nintendo Switch 或 Nintendo Switch 2 主機一起玩這款遊戲？"},
+    LauncherTranslation{
+        "Play this game with up to three other Nintendo Switch or Nintendo Switch 2 consoles?",
+        "Jouer à ce jeu avec jusqu'à trois autres consoles Nintendo Switch ou Nintendo Switch 2 ?",
+        "Dieses Spiel mit bis zu drei weiteren Nintendo Switch oder Nintendo Switch 2 spielen?",
+        "¿Jugar a este juego con hasta otras tres consolas Nintendo Switch o Nintendo Switch 2?",
+        "Giocare a questo gioco con un massimo di altre tre console Nintendo Switch o Nintendo "
+        "Switch 2?",
+        "Jogar este jogo com até três outras consolas Nintendo Switch ou Nintendo Switch 2?",
+        "与最多三台其他 Nintendo Switch 或 Nintendo Switch 2 主机一起玩这款游戏？",
+        "與最多三台其他 Nintendo Switch 或 Nintendo Switch 2 主機一起玩這款遊戲？"},
     LauncherTranslation{"kaiHEN must be running in a game that supports GameShare.",
                         "kaiHEN doit tourner dans un jeu compatible avec GameShare.",
                         "kaiHEN muss in einem Spiel laufen, das GameShare unterstützt.",
@@ -3123,6 +3133,56 @@ constexpr std::array LAUNCHER_TRANSLATIONS = {
     LauncherTranslation{"GameShare player", "Joueur GameShare", "GameShare-Spieler",
                         "Jugador de GameShare", "Giocatore GameShare", "Jogador GameShare",
                         "GameShare 玩家", "GameShare 玩家"},
+    LauncherTranslation{"GBA for everyone", "GBA pour tous", "GBA für alle", "GBA para todos",
+                        "GBA per tutti", "GBA para todos", "所有人使用 GBA", "所有人使用 GBA"},
+    LauncherTranslation{
+        "Press Minus on a game to play it with another Nintendo Switch or Switch 2 console. "
+        "Chooses what the other console plays: player 2 (GameCube controller 2 or Wii Remote 2), "
+        "player 1 while this console's controllers move to the next players, or, in GameCube "
+        "games, a Game Boy Advance on port 2 whose screen it shows. With GBA for everyone, up to "
+        "three consoles join and every console plays a GBA, this one too. The quick menu can "
+        "change it during play.",
+        "Appuyez sur Moins sur un jeu pour y jouer avec une autre console Nintendo Switch ou "
+        "Switch 2. Choisit ce que joue l'autre console : le joueur 2 (manette GameCube 2 ou "
+        "télécommande Wii 2), le joueur 1 pendant que les manettes de cette console passent aux "
+        "joueurs suivants, ou, dans les jeux GameCube, une Game Boy Advance sur le port 2, dont "
+        "elle affiche l'écran. Avec GBA pour tous, jusqu'à trois consoles rejoignent la partie et "
+        "chaque console joue sur une GBA, celle-ci aussi. Le menu rapide permet de changer en "
+        "cours de jeu.",
+        "Drücke Minus auf einem Spiel, um es mit einer anderen Nintendo Switch oder Switch 2 zu "
+        "spielen. Legt fest, was die andere Konsole spielt: Spieler 2 (GameCube-Controller 2 oder "
+        "Wii-Fernbedienung 2), Spieler 1, während die Controller dieser Konsole zu den nächsten "
+        "Spielern wechseln, oder in GameCube-Spielen einen Game Boy Advance an Anschluss 2, dessen "
+        "Bildschirm sie zeigt. Mit GBA für alle treten bis zu drei Konsolen bei und jede Konsole "
+        "spielt auf einem GBA, auch diese. Das Schnellmenü kann es während des Spiels ändern.",
+        "Pulsa Menos sobre un juego para jugarlo con otra consola Nintendo Switch o Switch 2. "
+        "Elige qué juega la otra consola: el jugador 2 (mando de GameCube 2 o mando de Wii 2), el "
+        "jugador 1 mientras los mandos de esta consola pasan a los siguientes jugadores o, en "
+        "juegos de GameCube, una Game Boy Advance en el puerto 2, cuya pantalla muestra. Con GBA "
+        "para todos, se unen hasta tres consolas y cada consola juega con una GBA, también esta. "
+        "El menú rápido puede cambiarlo durante la partida.",
+        "Premi Meno su un gioco per giocarci con un'altra console Nintendo Switch o Switch 2. "
+        "Sceglie cosa gioca l'altra console: il giocatore 2 (controller GameCube 2 o telecomando "
+        "Wii 2), il giocatore 1 mentre i controller di questa console passano ai giocatori "
+        "successivi o, nei giochi GameCube, un Game Boy Advance sulla porta 2, di cui mostra lo "
+        "schermo. Con GBA per tutti si uniscono fino a tre console e ogni console gioca con un "
+        "GBA, anche questa. Il menu rapido può cambiarlo durante il gioco.",
+        "Prima Menos num jogo para o jogar com outra consola Nintendo Switch ou Switch 2. Escolhe "
+        "o que a outra consola joga: o jogador 2 (comando GameCube 2 ou Wii Remote 2), o jogador 1 "
+        "enquanto os comandos desta consola passam para os jogadores seguintes ou, em jogos de "
+        "GameCube, um Game Boy Advance na porta 2, cujo ecrã mostra. Com GBA para todos, juntam-se "
+        "até três consolas e cada consola joga com um GBA, esta também. O menu rápido pode "
+        "alterá-lo durante o jogo.",
+        "在游戏上按减号键，即可与另一台 Nintendo Switch 或 Switch 2 主机一起玩。选择另一台主机扮演"
+        "的玩家：玩家 2（GameCube 控制器 2 或 Wii 遥控器 2）；玩家 1，此时本机的控制器移到后面的玩"
+        "家；或在 GameCube 游戏中使用端口 2 上的 Game Boy Advance，并在其屏幕上显示画面。选择“所有人"
+        "使用 GBA”时，最多可加入三台主机，每台主机（包括本机）都使用一台 GBA。游戏过程中可在快捷菜"
+        "单中更改。",
+        "在遊戲上按減號鍵，即可與另一台 Nintendo Switch 或 Switch 2 主機一起玩。選擇另一台主機扮演"
+        "的玩家：玩家 2（GameCube 控制器 2 或 Wii 遙控器 2）；玩家 1，此時本機的控制器移到後面的玩"
+        "家；或在 GameCube 遊戲中使用連接埠 2 上的 Game Boy Advance，並在其螢幕上顯示畫面。選擇「所"
+        "有人使用 GBA」時，最多可加入三台主機，每台主機（包括本機）都使用一台 GBA。遊戲過程中可在快"
+        "速選單中變更。"},
     LauncherTranslation{"Model",
                         "Modèle",
                         "Modell",

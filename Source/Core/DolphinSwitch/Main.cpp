@@ -22,7 +22,6 @@
 
 #include <switch.h>
 #ifdef __SWITCH2__
-#include "Common/nx2_gameshare.h"
 #include "Common/nx2_platform.h"
 #include "DolphinSwitch/FrameGeneration.h"
 #endif
@@ -1392,7 +1391,7 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
   std::uint64_t handled_operation_mode_generation =
       s_operation_mode_generation.load(std::memory_order_acquire);
 #ifdef __SWITCH2__
-  // GameShare: why the session could not start, and the guest's buttons (the quick menu reads them)
+  // GameShare: why the session could not start, and the guests' buttons (the quick menu reads them)
   std::string gameshare_failure;
   u64 guest_held_before = 0;
   const auto gameshare_player_name = [] {
@@ -1402,6 +1401,8 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
       return std::string("Player 1");
     case DolphinSwitch::GameShare::Role::GBA:
       return std::string("GBA");
+    case DolphinSwitch::GameShare::Role::EveryoneGBA:
+      return std::string("GBA for everyone");
     default:
       return std::string("Player 2");
     }
@@ -1425,9 +1426,9 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
         s_session_running.store(false, std::memory_order_release);
         break;
       }
-      DolphinSwitch::RuntimeOverlay::SetGameShare(true, gameshare_player_name(), false);
+      DolphinSwitch::RuntimeOverlay::SetGameShare(true, gameshare_player_name());
     }
-    DolphinSwitch::GameShare::Update();
+    DolphinSwitch::GameShare::Update(system);
 #endif
 
     if (boot_boost && ever_running.load(std::memory_order_acquire))
@@ -1458,8 +1459,8 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
       u64 buttons_down = padGetButtonsDown(&runtime_pad);
       u64 buttons_held = padGetButtons(&runtime_pad);
 #ifdef __SWITCH2__
-      // (GameShare's guest opens and uses the quick menu too)
-      const u64 guest_held = nx2GameShareGetGuestButtons();
+      // (GameShare's guests open and use the quick menu too)
+      const u64 guest_held = DolphinSwitch::GameShare::GetMenuButtons();
       buttons_down |= guest_held & ~guest_held_before;
       buttons_held |= guest_held;
       guest_held_before = guest_held;
@@ -1570,15 +1571,21 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
 #ifdef __SWITCH2__
         if (DolphinSwitch::GameShare::Active())
         {
-          // The next player the game has, in the order Player 2, Player 1, GBA
+          // The next player the game has, in the order of GameShare::Role
+          constexpr int count = DolphinSwitch::GameShare::ROLE_COUNT;
           int role = static_cast<int>(DolphinSwitch::GameShare::GetRole());
           do
-            role = (role + (action.value < 0 ? 2 : 1)) % 3;
+            role = (role + (action.value < 0 ? count - 1 : 1)) % count;
           while (!DolphinSwitch::GameShare::RoleAvailable(
               static_cast<DolphinSwitch::GameShare::Role>(role)));
           DolphinSwitch::GameShare::SetRole(system,
                                             static_cast<DolphinSwitch::GameShare::Role>(role));
-          DolphinSwitch::RuntimeOverlay::SetGameShare(true, gameshare_player_name(), true);
+          const std::string player = gameshare_player_name();
+          DolphinSwitch::RuntimeOverlay::SetGameShare(
+              true, player,
+              DolphinSwitch::GameShare::GetRole() == DolphinSwitch::GameShare::Role::EveryoneGBA ?
+                  std::string("Every console plays a GBA") :
+                  "The other console plays " + player);
         }
 #endif
         break;
@@ -1685,7 +1692,7 @@ SessionResult RunGameSession(const DolphinSwitch::LaunchRequest& request,
 #ifdef __SWITCH2__
   // (the backend that presented to the guest's screen is gone)
   DolphinSwitch::GameShare::End();
-  DolphinSwitch::RuntimeOverlay::SetGameShare(false, {}, false);
+  DolphinSwitch::RuntimeOverlay::SetGameShare(false);
   // (the launcher goes back to the TV's resolution at 60 Hz)
   if (nx2DisplaySetFrameGeneration(false))
     (void)nx2DisplayReapply();

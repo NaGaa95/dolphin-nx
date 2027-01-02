@@ -1049,9 +1049,9 @@ void Presenter::PresentFrame(const AbstractTexture* texture,
   }
 
 #ifdef __SWITCH2__
-  // GameShare's guest screen gets each real frame, quick menu included (or the guest's GBA screen)
+  // GameShare's guest screens get each real frame, quick menu included (or the guest's GBA screen)
   if (backbuffer_bound && present_info)
-    DolphinSwitch::GameShare::CopyFrameToGuest();
+    DolphinSwitch::GameShare::CopyFrameToGuests();
 #endif
 
   // Present to the window system.

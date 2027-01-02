@@ -354,7 +354,7 @@ private:
   Clock::time_point m_next_hold_probe{};
 };
 
-// What a device's inputs and motor read and drive: a console controller, or GameShare's guest
+// What a device's inputs and motor read and drive: a console controller, or a GameShare guest
 class InputState
 {
 public:
@@ -841,16 +841,18 @@ private:
 };
 
 #ifdef __SWITCH2__
-// GameShare's guest console (Common/nx2_gameshare): its controllers, merged, its six-axis sensor and
-// its rumble, read once per input update. The quick menu's chord is kept from the game, as on the
-// console's first controller.
+// A GameShare guest console (Common/nx2_gameshare): its controllers, merged, its six-axis sensor
+// and its rumble, read once per input update. The quick menu's chord is kept from the game, as on
+// the console's first controller.
 class GuestState final : public InputState
 {
 public:
+  explicit GuestState(int guest) : m_guest(guest) {}
+
   void Update()
   {
     Nx2GameShareInput input{};
-    const bool connected = nx2GameShareGetGuestInput(&input);
+    const bool connected = nx2GameShareGetGuestInput(m_guest, &input);
     std::lock_guard lock{m_mutex};
     m_connected = connected;
     m_buttons = connected ? input.buttons : 0;
@@ -920,10 +922,11 @@ public:
         return;
       m_rumble = amplitude;
     }
-    nx2GameShareSetGuestRumble(amplitude, amplitude);
+    nx2GameShareSetGuestRumble(m_guest, amplitude, amplitude);
   }
 
 private:
+  const int m_guest;
   mutable std::mutex m_mutex;
   bool m_connected = false;
   u64 m_buttons = 0;
@@ -1155,8 +1158,12 @@ public:
       GetControllerInterface().AddDevice(
           std::make_shared<Device>(&m_controllers[player], player));
 #ifdef __SWITCH2__
-    // "GameShare/0/Joypad": GameShare's guest, connected while a guest plays
-    GetControllerInterface().AddDevice(std::make_shared<Device>(&m_guest, 0, "GameShare"));
+    // "GameShare/0/Joypad" to "GameShare/2/Joypad": GameShare's guests, connected while they play
+    for (std::size_t guest = 0; guest < m_guests.size(); ++guest)
+    {
+      GetControllerInterface().AddDevice(
+          std::make_shared<Device>(&m_guests[guest], guest, "GameShare"));
+    }
 #endif
   }
 
@@ -1169,7 +1176,8 @@ public:
     for (ControllerState& controller : m_controllers)
       controller.Update();
 #ifdef __SWITCH2__
-    m_guest.Update();
+    for (GuestState& guest : m_guests)
+      guest.Update();
 #endif
   }
 
@@ -1177,7 +1185,8 @@ private:
   JoyConAssignmentManager m_joycon_assignments;
   std::array<ControllerState, PLAYER_COUNT> m_controllers{};
 #ifdef __SWITCH2__
-  GuestState m_guest;
+  std::array<GuestState, NX2_GAMESHARE_MAX_GUESTS> m_guests{GuestState(0), GuestState(1),
+                                                            GuestState(2)};
 #endif
   bool m_hid_initialized = false;
 };

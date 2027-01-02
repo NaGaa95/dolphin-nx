@@ -54,7 +54,7 @@ DKGfx::DKGfx(std::unique_ptr<DKSwapChain> swap_chain, float backbuffer_scale)
 DKGfx::~DKGfx()
 {
 #ifdef __SWITCH2__
-  CloseGuestScreen();
+  CloseGuestScreens();
 #endif
   if (g_dk_context)
     g_dk_context->WaitIdle();
@@ -357,46 +357,51 @@ void DKGfx::PresentBackbuffer()
   else
     g_dk_command_buffer_mgr->SubmitCommandBuffer(false);
 #ifdef __SWITCH2__
-  if (m_guest_swap_chain && m_guest_slot >= 0)
-    m_guest_swap_chain->Present(m_guest_slot);
-  m_guest_slot = -1;
+  for (GuestScreen& screen : m_guests)
+  {
+    if (screen.swap_chain && screen.slot >= 0)
+      screen.swap_chain->Present(screen.slot);
+    screen.slot = -1;
+  }
 #endif
 
   m_current_slot = -1;
 }
 
 #ifdef __SWITCH2__
-bool DKGfx::OpenGuestScreen(void* window)
+bool DKGfx::OpenGuestScreen(int guest, void* window)
 {
-  CloseGuestScreen();
-  m_guest_swap_chain = DKSwapChain::Create(window, true);
-  if (!m_guest_swap_chain)
+  GuestScreen& screen = m_guests[guest];
+  screen.swap_chain = DKSwapChain::Create(window, true);
+  screen.slot = -1;
+  if (!screen.swap_chain)
     return false;
-  INFO_LOG_FMT(VIDEO, DEKO3D_DISPLAY_NAME ": GameShare guest screen {}x{}",
-               m_guest_swap_chain->GetWidth(), m_guest_swap_chain->GetHeight());
+  INFO_LOG_FMT(VIDEO, DEKO3D_DISPLAY_NAME ": GameShare guest {}'s screen {}x{}", guest + 1,
+               screen.swap_chain->GetWidth(), screen.swap_chain->GetHeight());
   return true;
 }
 
-void DKGfx::CloseGuestScreen()
+void DKGfx::CloseGuestScreens()
 {
-  if (!m_guest_swap_chain)
+  if (std::ranges::none_of(m_guests, [](const GuestScreen& screen) { return !!screen.swap_chain; }))
     return;
   ExecuteCommandBuffer(true);
-  m_guest_swap_chain.reset();
-  m_guest_slot = -1;
+  for (GuestScreen& screen : m_guests)
+    screen = {};
 }
 
-void DKGfx::CopyToGuestScreen(const AbstractTexture* source)
+void DKGfx::CopyToGuestScreen(int guest, const AbstractTexture* source)
 {
-  if (!m_guest_swap_chain || m_guest_slot >= 0 || (!source && (!m_swap_chain || m_current_slot < 0)))
+  GuestScreen& screen = m_guests[guest];
+  if (!screen.swap_chain || screen.slot >= 0 || (!source && (!m_swap_chain || m_current_slot < 0)))
     return;
-  const int slot = m_guest_swap_chain->Acquire();
+  const int slot = screen.swap_chain->Acquire();
   if (slot < 0)
     return;
   const DkCmdBuf command_buffer = g_dk_command_buffer_mgr->GetCurrentCommandBuffer();
-  const dk::Image& guest = m_guest_swap_chain->GetImage(slot);
+  const dk::Image& image = screen.swap_chain->GetImage(slot);
   DkImageView destination;
-  dkImageViewDefaults(&destination, &guest);
+  dkImageViewDefaults(&destination, &image);
   DkImageView source_view;
   u32 source_width;
   u32 source_height;
@@ -415,8 +420,8 @@ void DKGfx::CopyToGuestScreen(const AbstractTexture* source)
   }
 
   // Letterboxed to the source's shape
-  const u32 guest_width = m_guest_swap_chain->GetWidth();
-  const u32 guest_height = m_guest_swap_chain->GetHeight();
+  const u32 guest_width = screen.swap_chain->GetWidth();
+  const u32 guest_height = screen.swap_chain->GetHeight();
   u32 width = guest_width;
   u32 height = static_cast<u32>(static_cast<u64>(guest_width) * source_height / source_width);
   if (height > guest_height)
@@ -442,7 +447,7 @@ void DKGfx::CopyToGuestScreen(const AbstractTexture* source)
   dkCmdBufBlitImage(command_buffer, &source_view, &source_rect, &destination, &guest_rect,
                     source ? DkBlitFlag_FilterNearest : DkBlitFlag_FilterLinear, 0);
   dkCmdBufBarrier(command_buffer, DkBarrier_Full, DkInvalidateFlags_Image);
-  m_guest_slot = slot;
+  screen.slot = slot;
 }
 #endif
 
