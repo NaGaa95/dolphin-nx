@@ -27,7 +27,7 @@
 #include <unistd.h>
 
 #ifndef DOLPHIN_SWITCH_RELEASE_VERSION
-#define DOLPHIN_SWITCH_RELEASE_VERSION "1.2.6"
+#define DOLPHIN_SWITCH_RELEASE_VERSION "1.2.7"
 #endif
 
 namespace DolphinSwitch::Updater
